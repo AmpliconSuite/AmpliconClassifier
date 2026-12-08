@@ -7,6 +7,18 @@ logger = logging.getLogger(__name__)
 
 
 # write a summary of the breakpoints
+def sv_feature_labels(feature_dict, c1, p1, c2, p2):
+    """'|'-joined types of the features containing both SV ends, or 'None' (SV summary 'features' column)."""
+    fl = []
+    for f, intd in feature_dict.items():
+        hitl = any(p[0] <= p1 <= p[1] for p in intd.get(c1, []))
+        hitr = any(p[0] <= p2 <= p[1] for p in intd.get(c2, []))
+        if hitl and hitr:
+            fl.append(f.rsplit("_")[0])
+
+    return "|".join(fl) if fl else "None"
+
+
 def summarize_breakpoints(graphf, add_chr_tag, feature_dict, lcD):
     linelist = [["chrom1", "pos1", "chrom2", "pos2", "sv_type", "read_support", "features", "orientation",
                  "pos1_flanking_coordinate", "pos2_flanking_coordinate", "homology_length", "homology_sequence"]]
@@ -46,26 +58,7 @@ def summarize_breakpoints(graphf, add_chr_tag, feature_dict, lcD):
                 else:
                     etype = "inversion"
 
-        fl = []
-        for f, intd in feature_dict.items():
-            hitl, hitr = False, False
-            for p in intd.get(c1, []):
-                if p[0] <= p1 <= p[1]:
-                    hitl = True
-                    break
-
-            for p in intd.get(c2, []):
-                if p[0] <= p2 <= p[1]:
-                    hitr = True
-                    break
-
-            if hitl and hitr:
-                fl.append(f.rsplit("_")[0])
-
-        if not fl:
-            fl.append("None")
-
-        fs = "|".join(fl)
+        fs = sv_feature_labels(feature_dict, c1, p1, c2, p2)
         linelist.append([c1, p1, c2, p2, etype, bp.support, fs, ldir+rdir, p1_1before, p2_1before, bp.homlen, bp.homseq])
 
     return linelist

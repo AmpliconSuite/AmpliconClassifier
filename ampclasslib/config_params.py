@@ -57,7 +57,14 @@ DEFAULT_CONFIG = {
     "tid_tight_fb_size": 50000,          # foldback span (bp) below which the relaxed ratio cap applies
     "tid_max_foldback_span": 1000000,    # maximum allowed span (bp) for either selected foldback (C1b)
     "tid_close_endpoint_dist": 25000,    # C1b carve-out: waive span limit if foldback endpoints are within this distance
-    "tid_max_inner_cn": 12              # maximum CN of any inner segment for TID (C3c); reuses high_amp scale
+    "tid_max_inner_cn": 12,             # maximum CN of any inner segment for TID (C3c); reuses high_amp scale
+
+    # known false amplicon filter
+    "known_false_min_score": 0.855,           # min similarity score to a stored event row when either side has an SV
+    "known_false_min_jaccard": 0.90,          # min segment Jaccard index to a stored event row for a feature with no SV > 1 kb
+    "known_false_max_ignored_sv_size": 1000,  # feature SVs up to this span (bp) do not count as SVs for the Jaccard test
+    "known_false_min_copy_share": 0.65,       # footprint test: min share of the feature's copies above CN 4.5 inside the event footprint
+    "known_false_private_sv_max_cn": 4.5      # footprint test: SVs > 1 kb outside the event's junction set must have CN below this
 }
 
 
@@ -142,6 +149,18 @@ def validate_config(config):
 
     if not 0 <= config["compCut"] <= 1:
         raise ValueError("compCut must be between 0 and 1")
+
+    if not 0 <= config["known_false_min_score"] <= 1:
+        raise ValueError("known_false_min_score must be between 0 and 1")
+
+    if not 0 <= config["known_false_min_jaccard"] <= 1:
+        raise ValueError("known_false_min_jaccard must be between 0 and 1")
+
+    if not 0 <= config["known_false_min_copy_share"] <= 1:
+        raise ValueError("known_false_min_copy_share must be between 0 and 1")
+
+    if config["known_false_private_sv_max_cn"] < 0:
+        raise ValueError("known_false_private_sv_max_cn must be at least 0")
 
     return True
 

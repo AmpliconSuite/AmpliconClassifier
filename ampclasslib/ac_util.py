@@ -67,6 +67,13 @@ class ConfigVars:
         tid_close_endpoint_dist = 25000
         tid_max_inner_cn = 12
 
+        # known false amplicon filter (ampclasslib/known_false_filter.py)
+        known_false_min_score = 0.855
+        known_false_min_jaccard = 0.90
+        known_false_max_ignored_sv_size = 1000
+        known_false_min_copy_share = 0.65
+        known_false_private_sv_max_cn = 4.5
+
 
 class breakpoint(object):
     def __init__(self, lchrom, lpos, rchrom, rpos, cn=None, support=None, ldir=None, rdir=None, homlen="NA", homseq="NA"):
@@ -634,6 +641,19 @@ def buildLCDatabase(mappabilityFile, filtsize=7500):
                     lcD[chrom].addi(s, e)
 
     return lcD
+
+
+def add_chr_aliases(regionD):
+    """
+    For --add_chr_tag: store every chromosome's regions under both its bare and its "chr" name, so lookups by
+    tagged graph names and by the reference's own names (bare for GRCh37, "chr" for hg19) find the same regions.
+    """
+    merged = defaultdict(IntervalTree)
+    for chrom, tree in regionD.items():
+        bare = chrom[3:] if chrom.startswith("chr") else chrom
+        for name in (bare, "chr" + bare):
+            merged[name].update(tree)
+    return merged
 
 
 def build_CG5_database(cg5_file):

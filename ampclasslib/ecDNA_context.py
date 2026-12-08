@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 
-__ecDNA_context_version__ = "1.0.1"
+__ecDNA_context_version__ = "1.0.2"
 #Author: Bhargavi Dameracharla, modified by Jens Luebeck
 
 import argparse
@@ -80,6 +80,11 @@ def filter_graph_with_bed(graph_file_path, bed_regions, add_chr_tag):
                 start_pos_int = int(start_pos[:-1])
                 end_chr, end_pos = end_info.split(":")
                 end_pos_int = int(end_pos[:-1])
+                if add_chr_tag:  # tag edge chromosomes like the sequence edges, or no edge matches an endpoint
+                    if not start_chr.startswith("chr"):
+                        start_chr = "chr" + start_chr
+                    if not end_chr.startswith("chr"):
+                        end_chr = "chr" + end_chr
 
                 all_edges.append({"type": etype, "start_chr": start_chr, "end_chr": end_chr, "start": start_pos, "end": end_pos, "cn": float(cn)})
                 if (start_chr, start_pos_int) in sequence_endpoints and (end_chr, end_pos_int) in sequence_endpoints:
@@ -241,6 +246,12 @@ def count_transitions_del(filtered_sequences, filtered_edges, fuse_cutoff = 5000
             trans += 1
        
     return trans, [seq['cn'] for seq in seqs_res if abs(seq['end'] - seq['start']) > 5000]
+
+def drop_invalid_cycles(cycles):
+    # AC's annotated cycles files mark cycles it rejected (including those of removed features) with
+    # CycleClass=...Invalid; they must not shape the context call. Raw AA/CoRAL cycles files have no CycleClass.
+    return [c for c in cycles if "Invalid" not in c.get("CycleClass", "")]
+
 
 def filter_cycles_with_edges(cycles, filtered_sequences):
     # keep the cycles where all the segments in the cycle are in filtered_sequences
@@ -529,7 +540,7 @@ def fetch_context(graph_file, cycles_file, FUSE_CUTOFF=5000, TN_RATIO_CUTOFF=4, 
     multiple_large = regions_apart(bed_regions)
     filtered_sequences, filtered_edges, sequences, edges = filter_graph_with_bed(graph_file, bed_regions, add_chr_tag)
     _, converted_cycles = make_new_cycle(graph_file, cycles_file)
-    filtered_cycles = filter_cycles_with_edges(converted_cycles, filtered_sequences)
+    filtered_cycles = filter_cycles_with_edges(drop_invalid_cycles(converted_cycles), filtered_sequences)
 
     metrics = ecDNAMetrics(filtered_cycles, filtered_sequences, filtered_edges, sequences, edges, multiple_large,
                            FUSE_CUTOFF)

@@ -387,6 +387,13 @@ def write_interval_beds(prefix, sname, ampN, feature_dict, samp_amp_to_graph, f2
         os.makedirs(outdir)
 
     trim_sname = sname.rsplit("/")[-1].rsplit("_amplicon")[0]
+    # Remove this amplicon's BED files from an earlier run with the same prefix: make_results_table finds features
+    # by their BED files, so a stale file of a feature that is now removed (or renumbered) would be reported.
+    amp_prefix = trim_sname + "_" + ampN + "_"
+    for f in os.listdir(outdir):
+        if f.startswith(amp_prefix) and f.endswith("_intervals.bed"):
+            os.remove(outdir + f)
+
     for feat_name, curr_fd in feature_dict.items():
         if not curr_fd:
             continue

@@ -23,13 +23,14 @@ from intervaltree import IntervalTree, Interval
 
 from ampclasslib.ac_annotation import *
 from ampclasslib.ac_io import *
-from ampclasslib.ac_util import ConfigVars, is_human_viral_hybrid, write_patched_graph
+from ampclasslib.ac_util import ConfigVars, add_chr_aliases, is_human_viral_hybrid, write_patched_graph
 from ampclasslib.classification_records import (
     AmpliconInput, AmpliconRecord, ClassificationContext, Feature, collect_amplicon_records
 )
 from ampclasslib.config_params import load_config
 from ampclasslib._version import __ampliconclassifier_version__
 from ampclasslib.fan_ml import classify_from_edges as _fan_classify_from_edges
+from ampclasslib import known_false_filter
 from ampclasslib.tid_filter import check_tid as _check_tid
 
 
@@ -1738,6 +1739,151 @@ def choose_similarity_filter_targets(similarity_rows, feature_registry, pval):
     return feats_to_filter, amps_to_filter, filter_events
 
 
+def _feature_locations(classification_results):
+    """feature ID -> (index into the per-amplicon lists, feature name as in feature_dict, e.g. 'ecDNA_1')."""
+    locations = {}
+    for ind, record in enumerate(classification_results.records):
+        for feature_id, info in record.feature_registry.items():
+            locations[feature_id] = (ind, info["feature_type"] + "_" + info["feature_number"])
+
+    return locations
+
+
+def remove_features(classification_results, feature_ids, reason):
+    """
+    Remove features from every AC output, by feature ID. Shared by --filter_similar and the known false filter.
+
+    A FAN feature is amplicon scope: removing it removes every feature of its amplicon. Cycles that touch a
+    removed feature's intervals are marked invalid, removed features drop out of the SV summary 'features'
+    column, and the amplicon's ecDNA+/BFB+/FAN+ status and ecDNA counts are recomputed from the features that
+    remain. An amplicon left with no features becomes No-FSCNA. Returns the set of feature IDs removed.
+    """
+    locations = _feature_locations(classification_results)
+    to_remove = defaultdict(set)
+    for feature_id in feature_ids:
+        if feature_id not in locations:
+            logger.warning("Cannot remove unknown feature {} ({})".format(feature_id, reason))
+            continue
+        ind, feat_name = locations[feature_id]
+        to_remove[ind].add(feat_name)
+
+    removed_ids = set()
+    for ind in sorted(to_remove):
+        record = classification_results.records[ind]
+        feature_dict = classification_results.fd_list[ind]
+        feat_names = to_remove[ind]
+        whole_amplicon = any(feature_type_from_name(x) in AMPLICON_SCOPE_FILTER_TYPES for x in feat_names)
+        if whole_amplicon:
+            feat_names = feat_names | set(feature_dict.keys())
+
+        # feature intervals end one past their last base (segment end + 1)
+        removed_ivald = defaultdict(IntervalTree)
+        name_to_id = {info["feature_type"] + "_" + info["feature_number"]: fid
+                      for fid, info in record.feature_registry.items()}
+        for feat_name in feat_names:
+            for chrom, ivals in feature_dict.get(feat_name, {}).items():
+                for start, end in ivals:
+                    if end > start:
+                        removed_ivald[chrom].addi(start, end)
+
+        # per-feature outputs
+        for d in (feature_dict, classification_results.prop_list[ind], classification_results.ftgd_list[ind][2],
+                  classification_results.ftgd_list[ind][3]):
+            for feat_name in feat_names:
+                d.pop(feat_name, None)
+
+        for feat_name in feat_names:
+            complexity_key = (record.sample_name, record.amplicon_number, feat_name)
+            classification_results.featComplexityD.pop(complexity_key, None)
+            record.feature_complexity.pop(complexity_key, None)
+            feature_id = name_to_id.get(feat_name)
+            if feature_id is None:
+                continue
+            removed_ids.add(feature_id)
+            for registry in (record.feature_registry, classification_results.feature_registry,
+                             record.full_featname_to_graph, record.full_featname_to_intervals,
+                             classification_results.full_featname_to_graph,
+                             classification_results.full_featname_to_intervals):
+                registry.pop(feature_id, None)
+
+        # cycles touching a removed feature become invalid
+        cycles_entry = classification_results.ftci_list[ind]
+        cycleList, segSeqD, invalidInds = cycles_entry[1], cycles_entry[3], cycles_entry[6]
+        for cind, cycle in enumerate(cycleList):
+            if cind in invalidInds:
+                continue
+            for seg_id in cycle:
+                if seg_id == 0:
+                    continue
+                chrom, start, end = segSeqD[abs(seg_id)]
+                if removed_ivald[chrom].overlaps(start, end + 1):
+                    invalidInds.append(cind)
+                    break
+
+        # SV summary 'features' column, recomputed from the remaining features
+        for line in classification_results.bpgi_list[ind][1:]:
+            line[6] = sv_feature_labels(feature_dict, line[0], line[1], line[2], line[3])
+
+        # amplicon status, from the reportable features that remain (not the 'unknown' remainder, nor empty ones)
+        ampClass, ecStat, bfbStat, ecAmpliconCount = classification_results.AMP_classifications[ind]
+        n_removed_ec = sum(1 for x in feat_names if feature_type_from_name(x) == "ecDNA")
+        remaining_types = {feature_type_from_name(k) for k, v in feature_dict.items()
+                           if feature_type_from_name(k) != "unknown" and any(v.values())}
+        new_ec_count = 0 if not remaining_types else max(0, ecAmpliconCount - n_removed_ec)
+        if "ecDNA" not in remaining_types:
+            ecStat, new_ec_count = False, 0
+        if "BFB" not in remaining_types:
+            bfbStat = False
+            if ind < len(classification_results.bfbarchitect_summaries) and \
+                    classification_results.bfbarchitect_summaries[ind]:
+                classification_results.bfbarchitect_summaries[ind]["bfb_sources"] = "NA"
+        if not remaining_types:
+            ampClass = NO_FSCNA_CLASS
+
+        classification_results.samp_to_ec_count[record.sample_name] -= ecAmpliconCount - new_ec_count
+        classification_results.AMP_classifications[ind] = (ampClass, ecStat, bfbStat, new_ec_count)
+        record.classification = classification_results.AMP_classifications[ind]
+        record.ec_count = new_ec_count
+        if whole_amplicon:
+            fan_result = classification_results.fan_results[ind] if ind < len(classification_results.fan_results) else None
+            if fan_result and fan_result.get("decision") == "FAN":
+                fan_result["decision"] = "not_FAN"
+                fan_result["probability"] = 0.0
+                fan_result["removed_by"] = reason
+
+    return removed_ids
+
+
+def run_known_false_filter(args, classification_results):
+    """Match features to the known false amplicon list for args.ref and remove the matches. Logs each removal."""
+    event_list = known_false_filter.load_event_list(args.ref)
+    if event_list is None:
+        logger.info("No known false amplicon list for reference {}; skipping the known false filter".format(args.ref))
+        return
+
+    logger.info("Known false amplicon filter: list version {} ({} rows, reference {}; footprints for {} events)".format(
+        event_list.version, len(event_list.rows), event_list.reference, len(event_list.models)))
+    results = known_false_filter.match_known_false_features(
+        classification_results.feature_registry, event_list, lcD, add_chr_tag, ConfigVars.known_false_min_score,
+        ConfigVars.known_false_min_jaccard, ConfigVars.known_false_max_ignored_sv_size,
+        ConfigVars.known_false_min_copy_share, ConfigVars.known_false_private_sv_max_cn)
+    matched = sorted(fid for fid, res in results.items() if res[0])
+    n_matched, per_event, per_basis = known_false_filter.summarize(results)
+    logger.info("Known false amplicon filter: {} of {} evaluated features match (stored row {}, footprint {}, "
+                "both {})".format(n_matched, len(results), per_basis["row"], per_basis["footprint"], per_basis["both"]))
+    for event_id in sorted(per_event, key=known_false_filter.event_sort_key):
+        logger.info("  known false event {}: {} feature(s)".format(event_id, per_event[event_id]))
+    for feature_id in matched:
+        logger.info("Known false amplicon: removing {} ({})".format(
+            feature_id, known_false_filter.describe_match(results[feature_id])))
+
+    removed = remove_features(classification_results, matched, "known_false")
+    extra = sorted(removed - set(matched))
+    if extra:
+        logger.info("Known false amplicon: also removing {} feature(s) sharing an amplicon with a removed FAN: "
+                    "{}".format(len(extra), ", ".join(extra)))
+
+
 def filter_similar_amplicons(n_files, pval, feature_registry, similarity_rows, classification_results):
     # adjust the p value cutoff based on number of input amplicons
     if pval is None:
@@ -1775,146 +1921,18 @@ def filter_similar_amplicons(n_files, pval, feature_registry, similarity_rows, c
     if not feats_to_filter and not amps_to_filter:
         return
 
-    samp_amp_to_filt_ivald = defaultdict(lambda: defaultdict(IntervalTree))
-    samp_filt_set = set()
-    samp_amp_filt_set = set()
-    samp_amp_to_feat = defaultdict(set)
+    feature_ids = set()
     logger.info("The following " + str(len(feats_to_filter)) + " features will be removed:")
-    for x in feats_to_filter:
-        full_featname = "_".join(x)
-        logger.info(full_featname)
-        samp_amp = x[0] + "_" + x[1]
-        samp_filt_set.add(x[0])
-        samp_amp_filt_set.add(samp_amp)
-        merge_interval_trees(samp_amp_to_filt_ivald[samp_amp], interval_dict_to_tree(feature_registry[full_featname]["intervals"]))
-        samp_amp_to_feat[samp_amp].add((x[2], x[3]))
+    for x in sorted(feats_to_filter):
+        logger.info("_".join(x))
+        feature_ids.add("_".join(x))
 
     logger.info("The following " + str(len(amps_to_filter)) + " amplicons will be removed:")
     for sname, ampN in sorted(amps_to_filter):
         logger.info(sname + "_" + ampN)
-        samp_amp = sname + "_" + ampN
-        samp_filt_set.add(sname)
-        samp_amp_filt_set.add(samp_amp)
-        for feature_id in get_amplicon_feature_ids(feature_registry, sname, ampN):
-            feature_info = feature_registry[feature_id]
-            merge_interval_trees(samp_amp_to_filt_ivald[samp_amp],
-                                 interval_dict_to_tree(feature_info["intervals"]))
-            samp_amp_to_feat[samp_amp].add((feature_info["feature_type"], feature_info["feature_number"]))
+        feature_ids.update(get_amplicon_feature_ids(feature_registry, sname, ampN))
 
-    # now do the filtering
-    '''
-    The following ClassificationResults fields are updated during similarity filtering:
-    ftgd_list, ftci_list, bpgi_list, fd_list, prop_list, featComplexityD,
-    AMP_classifications, fan_results, and samp_to_ec_count.
-    '''
-
-    # map amplicon to the false regions
-
-    for sname, anum, ag_dict, nc_dict in classification_results.ftgd_list:
-        if sname + "_" + anum in samp_amp_filt_set:
-            filter_whole_amplicon = (sname, anum) in amps_to_filter
-            for feat_name in sorted(ag_dict.keys()):
-                fname, fnum = feat_name.rsplit("_", 1)
-                if filter_whole_amplicon or (sname, anum, fname, fnum) in feats_to_filter:
-                    ag_dict[feat_name].clear()
-
-            for feat_name in sorted(nc_dict.keys()):
-                fname, fnum = feat_name.rsplit("_", 1)
-                if filter_whole_amplicon or (sname, anum, fname, fnum) in feats_to_filter:
-                    nc_dict[feat_name].clear()
-
-    for ind, x in enumerate(classification_results.ftci_list):
-        # annotated_cycle_outname = os.path.basename(cyclesFile).rsplit("_cycles")[0] + "_annotated_cycles.txt"
-        # outname, cycleList, cycleCNs, segSeqD, bfb_cycle_inds, ecIndexClusters, invalidInds, rearrCycleInds = x
-        outname = x[0]
-        cycleList = x[1]
-        segSeqD = x[3]
-        invalidInds = x[6]
-        samp_amp = outname.rsplit("_annotated_cycles.txt")[0]
-        if samp_amp in samp_amp_filt_set:
-            filt_ivald = samp_amp_to_filt_ivald[samp_amp]
-            for cind, cyc in enumerate(cycleList):
-                for x in cyc:
-                    if filt_ivald[segSeqD[abs(x)][0]][segSeqD[abs(x)][1]:segSeqD[abs(x)][2]]:
-                        invalidInds.append(cind)
-                        break
-
-            classification_results.ftci_list[ind][6] = invalidInds
-
-    for ind, (sname, bpg_linelist, feature_dict, prop_dict) in enumerate(zip(
-            classification_results.sampNames, classification_results.bpgi_list,
-            classification_results.fd_list, classification_results.prop_list)):
-        ampN = classification_results.cyclesFiles[ind].rstrip("_cycles.txt").rsplit("_")[-1]
-        samp_amp = sname + "_" + ampN
-        if samp_amp in samp_amp_filt_set:
-            filter_whole_amplicon = (sname, ampN) in amps_to_filter
-            filt_ivald = samp_amp_to_filt_ivald[samp_amp]
-            for bpgi_ind, bpg_line in enumerate(bpg_linelist):
-                if filt_ivald[bpg_line[0]][bpg_line[1]] or filt_ivald[bpg_line[2]][bpg_line[3]]:
-                    bpg_line[6] = "None"
-
-            keys_to_del = set()
-            for feat_name, curr_fd in feature_dict.items():
-                fname, fnum = feat_name.rsplit("_", 1)
-                if filter_whole_amplicon or (sname, ampN, fname, fnum) in feats_to_filter:
-                    keys_to_del.add(feat_name)
-
-            for k in keys_to_del:
-                del feature_dict[k]
-                del prop_dict[k]
-
-    for sname, ampN, fname, fnum in feats_to_filter:
-        try:
-            del classification_results.featComplexityD[(sname, ampN, fname + "_" + fnum)]
-
-        except KeyError:
-            pass
-
-    for sname, ampN in amps_to_filter:
-        keys_to_del = [x for x in classification_results.featComplexityD if x[0] == sname and x[1] == ampN]
-        for key in keys_to_del:
-            del classification_results.featComplexityD[key]
-
-    for ind, sname in enumerate(classification_results.sampNames):
-        ampN = classification_results.cyclesFiles[ind].rstrip("_cycles.txt").rsplit("_")[-1]
-        samp_amp = sname + "_" + ampN
-        if samp_amp in samp_amp_filt_set:
-            ampClass, ecStat, bfbStat, ecAmpliconCount = classification_results.AMP_classifications[ind]
-            if (sname, ampN) in amps_to_filter:
-                if ecAmpliconCount:
-                    classification_results.samp_to_ec_count[sname] -= ecAmpliconCount
-
-                classification_results.AMP_classifications[ind] = (NO_FSCNA_CLASS, False, False, 0)
-                if ind < len(classification_results.fan_results):
-                    classification_results.fan_results[ind]["decision"] = "not_FAN"
-                    classification_results.fan_results[ind]["probability"] = 0.0
-                    classification_results.fan_results[ind]["filtered_by_similarity"] = True
-                continue
-
-            feats_to_remove = [x[0] for x in samp_amp_to_feat[samp_amp]]
-            was_ec_or_bfb = False
-            if "BFB" in feats_to_remove:
-                bfbStat = False
-                was_ec_or_bfb = True
-
-            for x in feats_to_remove:
-                if "ecDNA" in x:
-                    ecAmpliconCount-=1
-                    classification_results.samp_to_ec_count[sname]-=1
-
-            if ecAmpliconCount == 0 and ecStat:
-                ecStat = False
-                was_ec_or_bfb = True
-
-            if not ecStat and not bfbStat:
-                if not was_ec_or_bfb:
-                    ampClass = NO_FSCNA_CLASS
-
-                else:
-                    # TODO: Update this based on reclassification or "layered" classification.
-                    ampClass = NO_FSCNA_CLASS
-
-            classification_results.AMP_classifications[ind] = (ampClass, ecStat, bfbStat, ecAmpliconCount)
+    remove_features(classification_results, feature_ids, "similarity")
 
 
 def _run_fan_from_edges(seq_edges, sv_edges, concordant_positions=None):
@@ -1926,10 +1944,12 @@ def _run_fan_from_edges(seq_edges, sv_edges, concordant_positions=None):
 
 
 def _get_intervals_from_seq_edges(seq_edges):
+    # Sequence edge ends are the last base of the segment (inclusive). Store end + 1, as the other feature types
+    # do for their segments, so FAN feature intervals and BED files follow the same convention.
     intervals = defaultdict(list)
     for e in seq_edges:
         if e["chrom"]:
-            intervals[e["chrom"]].append((e["start"], e["end"]))
+            intervals[e["chrom"]].append((e["start"], e["end"] + 1))
     return dict(intervals)
 
 
@@ -2468,6 +2488,10 @@ if __name__ == "__main__":
     parser.add_argument("--filter_pval",
                         help="P value cutoff to use when --filter_similar is set. Default is 0.05/(n_amps-1)",
                         type=float)
+    parser.add_argument("--no_known_false_filter", help="Do not remove features that match AC's list of known false "
+                        "amplicons (germline CNVs and reference problems seen in many unrelated people). By default "
+                        "matching features are removed from all outputs and each removal is logged.",
+                        action='store_true')
     parser.add_argument("--config", help="Path to custom parameter configuration file. If not specified, "
                         "uses default config in ampclasslib directory.")
     parser.add_argument("--no_results_table", help="Skip creation of the summary results table after classification. "
@@ -2657,6 +2681,10 @@ if __name__ == "__main__":
         for k, t in addtnl_lcD.items():
             lcD[k].update(t)
 
+    if add_chr_tag:
+        # graph chromosomes get a "chr" prefix, but the GRCh37 mask (and a user's --exclude_bed) may use bare names
+        lcD = add_chr_aliases(lcD)
+
     # Handle file list creation
     if not args.input:
         tempName = args.cycles.rsplit("/")[-1].rsplit(".")[0]
@@ -2757,6 +2785,13 @@ if __name__ == "__main__":
             len(qc_filtered), qc_file))
 
     classification_results = collect_amplicon_records(amplicon_records)
+
+    # known false amplicons are removed before similarity scoring, so they neither appear in the similarity
+    # scores nor trigger --filter_similar removals
+    if args.no_known_false_filter:
+        logger.info("Known false amplicon filter disabled (--no_known_false_filter)")
+    else:
+        run_known_false_filter(args, classification_results)
 
     feature_similarity_threads = jobs * max(1, args.bfb_threads) if args.bfbarchitect else jobs
     logger.info("Computing feature similarity scores...")

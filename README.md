@@ -136,7 +136,7 @@ reports missing graph files as errors, and reports orphan graph files as warning
 
 #### Combining classification results from GRCh37 and hg19:
 
-If combining data from both GRCh37 and hg19 in the same classification run, you can set the flag `--add_chr_tag` to add the "chr" prefix to each chromosome name and effectively unify everything as hg19-based.
+If combining data from both GRCh37 and hg19 in the same classification run, you can set `--ref hg19 --add_chr_tag` to add the "chr" prefix to each chromosome name and effectively unify everything as hg19-based. BFBArchitect cannot read the renamed graphs, so this combination also needs `--no_bfbarchitect`.
 
 ### 3. Outputs
 
@@ -246,7 +246,7 @@ Additionally, there are three directories  created by `amplicon_classifier.py`. 
 - `[prefix]_annotated_cycles_files/`, which contains AA cycles files with additional annotations about length of discovered paths/cycles and their classification status. Using these annotated cycles files is preferred over the unannotated cycles file produced by AA. These cycles are filtered to remove paths/cycles with excessive low-complexity content, patch reference genome issues, and filter duplicate cycle entries erroneously output by AA (uncommon).
 
 #### Results table
-By default, AC creates `[prefix]_result_table.tsv` and `[prefix]_result_data.json`, in single-amplicon (`--cycles`/`--graph`) as well as `--AA_results`/`--input` mode; pass `--no_results_table` to skip this. The table has one row per reported feature, including ecDNA, BFB, decomposition features, and FAN features. An amplicon with more than one BFB feature has one row per feature (`BFB_1`, `BFB_2`, ...), each with its own complexity values. FAN rows use the numbered feature ID `FAN_1`; the `FAN probability` column reports the model probability for each amplicon, and the `Contains viral` column carries the amplicon's `contains_viral` status.
+By default, AC creates `[prefix]_result_table.tsv` and `[prefix]_result_data.json`, in single-amplicon (`--cycles`/`--graph`) as well as `--AA_results`/`--input` mode; pass `--no_results_table` to skip this. The table has one row per reported feature, including ecDNA, BFB, decomposition features, and FAN features. An amplicon with more than one BFB feature has one row per feature (`BFB_1`, `BFB_2`, ...), each with its own complexity values. FAN rows use the numbered feature ID `FAN_1`; the `FAN probability` column reports the model probability for each amplicon, and the `Contains viral` column carries the amplicon's `contains_viral` status. Features removed by the known false filter or `--filter_similar` have no row; a sample left with no reportable feature keeps one `NA` row.
 
 
 ### 4. Command-Line Options
@@ -264,7 +264,7 @@ Else if running on multiple amplicons, use argument
 | `--ref [hg19, GRCh37, GRCh38, GRCh38_viral, mm10, or GRCm38]` | (Required) Choose reference genome version used in generating AA output.                                                                                                                                |
 | `-v/--version`                                  | Print version and exit.                                                                                                                                                                                              |
 | `-o`                                            | Output filename prefix. Can include a custom dir path. Defaults to prefix of `-i` or `-c`.                                                                                                                           |
-| `--add_chr_tag`                                 | Adds back missing "chr" prefix to chromosome names. If you have a mix of hg19 and GRCh37 amplicons, set `--ref hg19` and `--add_chr_tag` to classify them all together.                                              |
+| `--add_chr_tag`                                 | Adds back missing "chr" prefix to chromosome names. If you have a mix of hg19 and GRCh37 amplicons, set `--ref hg19`, `--add_chr_tag` and `--no_bfbarchitect` to classify them all together.                                              |
 | `--min_flow`                                    | Minumum cycle CN flow to consider among decomposed paths (default=1).                                                                                                                                                | 
 | `--min_size`                                    | Minimum cycle size (in bp) to consider as valid amplicon (default=5000).                                                                                                                                             |
 | `--verbose_classification`                      | Add raw classification scores and extended BFBArchitect diagnostics to the `amplicon_classification_profiles.tsv` file. `BFBArchitect_min_score` and `BFB_source` are included by default. Useful for debugging.              |
@@ -274,6 +274,7 @@ Else if running on multiple amplicons, use argument
 | `--exclude_bed`                                 | Provide a bed file of regions to ignore during classification. Useful for separating linked amplicons or augmenting existing low-complexity annotations.                                                             |
 | `--no_LC_filter`                                | Set this to turn off filtering low-complexity & poor mappability genome region paths & cycles based on the regions in the AA data repo.                                                                              |
 | `--filter_similar`                              | Permits filtering of false-positive amps arising in multiple independent samples based on similarity calculation. Only use if all samples are of independent origins (not replicates and not multi-region biopsies). |
+| `--no_known_false_filter`                       | Do not remove features that match AC's list of known false amplicons. The filter is on by default; matching features are removed from all outputs and each removal is logged. See [Known false amplicon filter](#known-false-amplicon-filter). |
 | `--filter_pval`                                 | P-value cutoff used when `--filter_similar` is set. Default is `0.05/(n_amps-1)`.                                                                                                                                    |
 | `--config`                                      | Path to a custom parameter configuration file. If not specified, uses the default config in the `ampclasslib` directory.                                                                                            |
 | `--no_results_table`                            | Skip creation of the summary results table. The `_result_table.tsv`/`_result_data.json` table is generated by default in every input mode; use this flag to turn it off.                   |
@@ -316,6 +317,25 @@ To remove potential false-positive focal amplification calls from a collection o
 When `--filter_similar` is set, AC reuses the same feature similarity rows that it writes to `[output_prefix]_feature_similarity_scores.tsv`. ecDNA, BFB, Linear, and Complex-non-cyclic hits are filtered at feature scope. FAN hits are filtered at amplicon scope: if a FAN feature is significantly similar to a feature from another sample, AC removes the whole amplicon from reported feature outputs and downgrades the amplicon to `No-FSCNA`. The FAN call for that amplicon is also cleared to `None detected`. The triggering similarity rows remain in the similarity score table for review.
 
 If the collection contains a mixture of samples from related and unrelated sources, then some samples will likely have focal amplifications having a high degree of similarity due to being from related origins. In this case, users can run the `feature_similarity.py` script described above on the samples to produce a table of similarity scores and p-values. Users can then filter highly similar focal amplifications from unrelated samples using the p-value in the table. Since this involves multiple hypothesis testing, to control false positive rate, users can mirror what is done internally by AC and apply a slightly modified Bonferroni correction of `alpha/(n-1)` where alpha by default is 0.05 and `n` is the number of samples in the collection having a focal amplification.
+
+### Known false amplicon filter
+Some AA amplicons are not tumor amplifications. The same event, with the same CN boundaries and often the same SV, appears in many unrelated people, including in their normal tissue: germline CNV polymorphisms, segmental duplications, and reference problems. The AA data repo blocks many of these at seeding, but the data repo is versioned separately from AC, so runs made with older data repo builds can still contain them.
+
+AC ships a curated list of such events per reference: `ampclasslib/resources/known_false_events_GRCh38.tsv` (also used for `GRCh38_viral`) and `known_false_events_GRCh37.tsv` (also used for `hg19`). Other references have no list yet. By default, AC compares every ecDNA, BFB, Linear, Complex-non-cyclic and FAN feature with the stored events and **removes matching features** from all outputs: result table, BED files, gene lists, SV summaries, ecDNA counts and amplicon profiles. A FAN match removes its whole amplicon. An amplicon left with no features is reported as `No-FSCNA`; a sample left with no features keeps an `NA` row in the result table. The log names each removed feature with its event ID, the test that matched and the scores. The filter runs before similarity scoring, so removed features are not in `[output_prefix]_feature_similarity_scores.tsv` and cannot trigger `--filter_similar`. Use `--no_known_false_filter` to keep every feature.
+
+A feature matches an event when it passes either test.
+
+**Stored-row test.** The feature matches one of the event's stored rows:
+- the feature has no SV larger than `known_false_max_ignored_sv_size` (1 kbp, on one chromosome, any orientation), and the genomic-segment Jaccard index is at least `known_false_min_jaccard` (0.90), for any feature class; or
+- their feature similarity score (the score used by `--filter_similar`) is at least `known_false_min_score` (0.855), when the row or the feature has an SV.
+
+Each event can store several sets of ends, since unrelated people often share an event with slightly different boundaries. Matching any one row is enough.
+
+**Footprint test.** For events with a footprint in `known_false_footprints_<ref>.tsv` (GRCh37 and GRCh38; every event in both lists has one): the event's *footprint* is the DNA amplified in at least 3 unrelated people who carry the event, plus its stored rows, and its *junction set* holds the SVs that recur with it. The feature matches when
+- at least `known_false_min_copy_share` (0.65) of its copies above CN 4.5, summed as bp × (CN − 4.5), lie in the footprint; and
+- every SV larger than 1 kbp that is not in the event's junction set has CN below `known_false_private_sv_max_cn` (4.5).
+
+This catches the variable shapes a germline event takes in different people, such as extra pieces joined by the event's recurring junctions, without matching a real amplification that forms on the event: that carries its own high-CN SVs, or most of its copies lie outside the footprint. The footprint files are built from the event lists and curation cohorts outside AC. The list version is recorded in the log. Unlike `--filter_similar`, the filter does not depend on the other samples in the run.
 
 ### SV Support Checker
 
