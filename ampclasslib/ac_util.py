@@ -454,6 +454,23 @@ def rotate_cycle_to_largest_jump(cycle, segSeqD):
     return rotated_cycle
 
 
+# True if a walk steps from one segment into the next without leaving the reference (exit and entry positions are
+# neighbors on one chromosome). AA merges such segments in its cycles files, but CoRAL/CycleExtractor split segments
+# at every graph breakpoint, so their walks contain these steps.
+def is_reference_step(chr_exit, pos_exit, chr_entry, pos_entry):
+    return chr_exit == chr_entry and abs(pos_exit - pos_entry) <= 1
+
+
+# True if the junction a gap repair would add (exit of the path's last segment -> entry of its first) lies on xt's
+# chromosome within [xt - slack, yt + slack]. The repair is meant to restore a missing interior junction of an
+# amplicon enclosed by an everted edge, so a closing junction outside the amplified span is not that.
+def closes_inside_span(repCyc, segSeqD, xt, yt, slack=1000):
+    first, last = repCyc[1], repCyc[-2]
+    chrf, posf = segSeqD[abs(first)][0], segSeqD[abs(first)][1 if first > 0 else 2]
+    chrl, posl = segSeqD[abs(last)][0], segSeqD[abs(last)][2 if last > 0 else 1]
+    return all(c == xt[0] and xt[1] - slack <= p <= yt[1] + slack for c, p in ((chrf, posf), (chrl, posl)))
+
+
 # address formatting issues and known link misses
 def repair_cycle(cycle, segSeqD, patch_links, xt, yt, ee_spans):
     repCyc = cycle
@@ -487,12 +504,17 @@ def repair_cycle(cycle, segSeqD, patch_links, xt, yt, ee_spans):
                     return repCyc
 
         # now check if amplicon entirely enclosed in everted edge with high CN (suggests missing interior edge).
-        if ee_spans:
+        # The step tested must be a jump: a step between reference-adjacent segments is not a traversal of the
+        # everted edge (AA would have merged the two segments, so this keeps the test's behavior on AA input).
+        # The junction the repair adds must also fall inside the amplified span.
+        if ee_spans and closes_inside_span(repCyc, segSeqD, xt, yt):
             for i, j in zip(repCyc[1:-2], repCyc[2:-1]):
                 # check if same direction
                 if i < 0 and j < 0:
                     chri, posi = segSeqD[abs(i)][0], segSeqD[abs(i)][1]
                     chrj, posj = segSeqD[abs(j)][0], segSeqD[abs(j)][2]
+                    if is_reference_step(chri, posi, chrj, posj):
+                        continue
                     if xt[0] == chri and abs(posi - xt[1]) < 1000 and yt[0] == chrj and abs(posj - yt[1]):
                         repCyc = repCyc[1:-1]
                         logger.info("bridged a gap in cycle: " + str(repCyc))
@@ -501,6 +523,8 @@ def repair_cycle(cycle, segSeqD, patch_links, xt, yt, ee_spans):
                 elif i > 0 and j > 0:
                     chri, posi = segSeqD[abs(i)][0], segSeqD[abs(i)][2]
                     chrj, posj = segSeqD[abs(j)][0], segSeqD[abs(j)][1]
+                    if is_reference_step(chri, posi, chrj, posj):
+                        continue
                     if xt[0] == chrj and abs(posj - xt[1]) < 1000 and yt[0] == chri and abs(posi - yt[1]):
                         repCyc = repCyc[1:-1]
                         logger.info("bridged a gap in cycle: " + str(repCyc))
