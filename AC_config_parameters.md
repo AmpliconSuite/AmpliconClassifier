@@ -64,7 +64,7 @@ This document describes all configuration parameters available in AmpliconClassi
 ### `compCycContCut`
 - **Default:** 50000 (bp)
 - **Description:** Minimum total size of complex cycles for classifying an amplicon as containing complex cyclic structures. This is specifically for complex (rearranged) cycles.
-- **Usage:** Used in `classifyAmpliconProfile()` to determine if complex cyclic content is substantial enough to classify the amplicon as "Cyclic". CycleExtractor amplicons use 500000 (see `cycleextractor_overrides`): CycleExtractor closes many walks into cycles that AA leaves open, so its cyclic content passes 50000 for amplicons AA calls Linear or Complex-non-cyclic.
+- **Usage:** Used in `classifyAmpliconProfile()` to determine if complex cyclic content is substantial enough to classify the amplicon as "Cyclic". CycleExtractor amplicons use 500000 (see `cycleextractor_overrides`). That value comes from manual review of AA/CycleExtractor disagreements: for amplicons CycleExtractor made Cyclic through this cutoff alone, the non-cyclic call was usually better supported.
 
 ### `anyCycContcut`
 - **Default:** 10000 (bp)
@@ -186,6 +186,11 @@ BFB is a specific type of genomic amplification mechanism characterized by inver
 - **Description:** Minimum number of foldback steps in the BFB paths/cycles. With the default `min_bfb_walks` of 2 this changes nothing (each BFB path/cycle has a foldback step); it lets a single path/cycle that crosses two or more foldbacks qualify when `min_bfb_walks` is 1.
 - **Usage:** Gate in `cycles_file_bfb_props()`.
 
+### `bfb_allow_interchrom_walks`
+- **Default:** false
+- **Description:** If an amplicon has no BFB path/cycle as defined under `min_bfb_walks`, use its paths/cycles that have both a foldback step and an interchromosomal step instead. They must pass the same gates, and are then treated as BFB rather than ecDNA. CycleExtractor amplicons use true: it can join a BFB and an interchromosomal junction into one walk that AA reports as separate paths.
+- **Usage:** `summarize_bfb_evidence()` in `ampclasslib/bfb_walk_evidence.py`.
+
 ### `max_foldback_edges_qc`
 - **Default:** 100
 - **Description:** Maximum number of foldback discordant edges allowed before the amplicon is treated as a foldback-orientation QC artifact.
@@ -283,7 +288,7 @@ Some parameters can be overridden directly via command-line arguments:
 ## CycleExtractor Parameter Values
 
 ### `cycleextractor_overrides`
-- **Default:** `{"rearr_cnc_require_invalid_mass": false, "rearr_cnc_min_amp_len": 5000, "min_bfb_walks": 1, "bfb_linear_walk_weight": 0, "compCycContCut": 500000}`
+- **Default:** `{"rearr_cnc_require_invalid_mass": false, "rearr_cnc_min_amp_len": 5000, "min_bfb_walks": 1, "bfb_linear_walk_weight": 0, "bfb_allow_interchrom_walks": true, "compCycContCut": 500000}`
 - **Description:** Parameter values used instead of the ones above for amplicons whose cycles file starts with CycleExtractor's `#CycleExtractor <version>` header. CycleExtractor walks end at copy-number steps rather than running to the amplicon ends, so rearranged walks carry less of the amplified mass, and one walk often crosses several foldbacks of a BFB structure. Amplicons from AmpliconArchitect (and CoRAL) keep the values above, so one run can mix both.
 - **Usage:** `process_amplicon()` detects the header and applies these values while that amplicon is classified (logged on its "Classification started" line). Any parameter in this file can be given; keys in a custom config replace the defaults one by one.
 

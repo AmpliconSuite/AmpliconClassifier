@@ -173,8 +173,10 @@ class BFBEvidence:
 
 def summarize_bfb_evidence(cycleList, segSeqD, cycleCNs, everted_keys):
     """BFBEvidence over all walks. A BFB walk has a foldback step and neither an interchromosomal step nor an
-    everted edge joining its ends."""
+    everted edge joining its ends. With bfb_allow_interchrom_walks, an amplicon without any such walk uses its
+    foldback walks that have an interchromosomal step instead."""
     ev = BFBEvidence()
+    interchrom_fb = []  # (walk index, CN, foldback steps)
     for ind, ocycle in enumerate(cycleList):
         walk = normalize_walk(ocycle, segSeqD)
         if not walk:
@@ -182,7 +184,7 @@ def summarize_bfb_evidence(cycleList, segSeqD, cycleCNs, everted_keys):
 
         cn = cycleCNs[ind]
         foldbacks = 0
-        any_sv = illegal = False
+        any_sv = any_interchrom = encompassed = False
         for label, interchrom in label_walk_steps(walk, segSeqD, everted_keys):
             if label == FOLDBACK:
                 ev.foldback_weight += cn
@@ -190,18 +192,31 @@ def summarize_bfb_evidence(cycleList, segSeqD, cycleCNs, everted_keys):
             elif label == DISTAL:
                 ev.distal_weight += cn
             any_sv |= label in (FOLDBACK, DISTAL, ENCOMPASSED)
-            illegal |= label == ENCOMPASSED or interchrom
+            any_interchrom |= interchrom
+            encompassed |= label == ENCOMPASSED
 
         size = walk_size(ocycle, segSeqD)
         if ocycle[0] == 0 and not any_sv and size > 100000:
             ev.linear_weight += cn
 
-        if foldbacks and not illegal:
+        if foldbacks and any_interchrom and not encompassed:
+            interchrom_fb.append((ind, cn, foldbacks))
+
+        if foldbacks and not any_interchrom and not encompassed:
             ev.bfb_inds.append(ind)
             ev.bfb_walk_weight += cn
             ev.bfb_foldbacks += foldbacks
         elif ocycle[0] != 0 and size > 30000:
             ev.nonbfb_cycle_weight += cn
             ev.nonbfb_cycle_inds.append(ind)
+
+    if ConfigVars.bfb_allow_interchrom_walks and not ev.bfb_inds:
+        for ind, cn, foldbacks in interchrom_fb:
+            ev.bfb_inds.append(ind)
+            ev.bfb_walk_weight += cn
+            ev.bfb_foldbacks += foldbacks
+            if ind in ev.nonbfb_cycle_inds:
+                ev.nonbfb_cycle_inds.remove(ind)
+                ev.nonbfb_cycle_weight -= cn
 
     return ev

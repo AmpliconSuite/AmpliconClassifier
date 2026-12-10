@@ -40,6 +40,7 @@ DEFAULT_CONFIG = {
     "min_fb_break_weight": 1.5,        # native BFB: min foldback steps in paths/cycles, weighted by path/cycle CN
     "min_bfb_walks": 2,                # native BFB: min paths/cycles with a foldback (and no interchromosomal step)
     "min_bfb_foldbacks": 2,            # native BFB: min foldback steps in those paths/cycles
+    "bfb_allow_interchrom_walks": False,  # native BFB: without such paths/cycles, use those with an interchromosomal step
     "fb_dist_cut": 50000,              # max distance between ends for inversion to be foldback (BFBArchitect is fixed at 50000; keep matched)
     "max_foldback_edges_qc": 100,      # max foldback edge count before treating the amplicon as a QC artifact
     "fb_artifact_min_amp_len": 50000,  # bp over min_amp_cn needed to keep a Linear/CNC call when foldbacks are judged artifactual
@@ -75,11 +76,12 @@ DEFAULT_CONFIG = {
         "rearr_cnc_min_amp_len": 5000,
         "min_bfb_walks": 1,
         "bfb_linear_walk_weight": 0.0,
+        "bfb_allow_interchrom_walks": True,
         "compCycContCut": 500000
     }
 }
 
-BOOLEAN_PARAMS = {"rearr_cnc_require_invalid_mass"}
+BOOLEAN_PARAMS = {"rearr_cnc_require_invalid_mass", "bfb_allow_interchrom_walks"}
 OVERRIDE_PARAMS = ("cycleextractor_overrides",)
 
 

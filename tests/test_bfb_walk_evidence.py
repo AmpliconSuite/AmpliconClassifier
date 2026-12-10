@@ -99,6 +99,20 @@ class BFBWalkEvidenceTests(unittest.TestCase):
     def test_trivial_long_path_adds_linear_weight(self):
         self.assertEqual(self.props([FB_A, FB_B, TRIVIAL], [3, 3, 3]), (0.6667, 0.0, 1.0, False, [], [0, 1]))
 
+    def test_interchrom_walks_used_only_without_bfb_walks(self):
+        two_fb = [0, 1, 2, 3, -3, -2, 2, 3, 5, 0]   # two foldbacks, then a chr1 -> chr2 junction
+        closed = two_fb[1:-1]
+        with config(min_bfb_walks=1):
+            self.assertEqual(self.props([two_fb], [3]), (0, 0, 0, False, [], []))
+            self.assertEqual(self.props([closed], [3])[3:], (False, [0], []))
+            with config(bfb_allow_interchrom_walks=True):
+                self.assertEqual(self.props([two_fb], [3]), (0.6667, 0.3333, 1.0, False, [], [0]))
+                self.assertEqual(self.props([closed], [3]), (0.5, 0.5, 1.0, False, [], [0]))
+                # the foldback gate still applies
+                self.assertEqual(self.props([FB_INTERCHROM], [3])[:3], (0, 0, 0))
+                # an ordinary BFB walk takes precedence
+                self.assertEqual(self.props([two_fb, FB_TWO], [3, 3])[5], [1])
+
     def test_linear_walk_weight_scales_linear_weight(self):
         # CycleExtractor value 0: long SV-free paths do not dilute the foldback share
         with config(bfb_linear_walk_weight=0.5):
