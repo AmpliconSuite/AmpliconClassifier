@@ -6,7 +6,6 @@ import argparse
 from collections import Counter
 import contextlib
 from concurrent.futures import ProcessPoolExecutor, as_completed
-import copy
 import io
 import inspect
 import logging
@@ -24,6 +23,7 @@ from intervaltree import IntervalTree, Interval
 from ampclasslib.ac_annotation import *
 from ampclasslib.ac_io import *
 from ampclasslib.ac_util import ConfigVars, is_human_viral_hybrid, write_patched_graph
+from ampclasslib.bfb_walk_evidence import everted_edge_keys, summarize_bfb_evidence
 from ampclasslib.classification_records import (
     AmpliconInput, AmpliconRecord, ClassificationContext, Feature, collect_amplicon_records
 )
@@ -393,114 +393,18 @@ def cycle_contains_foldback(cycle, segSeqD):
     return False
 
 
-# proportion of cycles with foldbacks
+# native BFB evidence from the walks; see ampclasslib/bfb_walk_evidence.py
 def cycles_file_bfb_props(cycleList, segSeqD, cycleCNs, invalidInds, graphf, graph_cns, amp_id=None):
-    FB_breaks = 0.0
-    distal_breaks = 0.0
-    lin_breaks = 0.0
+    ev = summarize_bfb_evidence(cycleList, segSeqD, cycleCNs, everted_edge_keys(graphf, add_chr_tag))
+    hasEC = nonbfb_cycles_are_ecdna(ev.nonbfb_cycle_inds, cycleList, segSeqD, cycleCNs, graph_cns, amp_id=amp_id)
+    if set(ev.bfb_inds).issubset(set(invalidInds)):
+        return 0, 0, 0, False, ev.nonbfb_cycle_inds, []
 
-    bfb_weight = 0.0
-    non_bfb_cycle_weight = 0.0
-    tot_bfb_supp_cycles = 0
+    if ev.passes_gate():
+        fb_bwp, nfb_bwp, bfb_cwp = ev.proportions()
+        return fb_bwp, nfb_bwp, bfb_cwp, hasEC, ev.nonbfb_cycle_inds, ev.bfb_inds
 
-    non_bfb_cycle_inds = []
-    bfb_cycle_inds = []
-
-    for ind, ocycle in enumerate(cycleList):
-        cycle = copy.copy(ocycle)
-        if cycle[0] != 0:
-            cycle.append(cycle[0])
-
-        removed_zero_one_len_cycle = []
-        for x in cycle:
-            if segSeqD[abs(x)][2] - segSeqD[abs(x)][1] > 1:
-                removed_zero_one_len_cycle.append(x)
-
-        if not removed_zero_one_len_cycle:
-            continue
-
-        cycle = removed_zero_one_len_cycle
-
-        # elide tiny (<1 kb) out-and-back excursions: a short segment whose cycle neighbors
-        # reconnect on the same chromosome within fb_dist_cut (e.g. a small insertion sitting
-        # at a foldback). Dropping it lets the underlying foldback be recognized as BFB-like.
-        is_closed = len(cycle) > 1 and cycle[0] == cycle[-1]
-        core = cycle[:-1] if is_closed else cycle
-        if len(core) > 2:
-            kept = []
-            for i, x in enumerate(core):
-                prev_x, next_x = core[i - 1], core[(i + 1) % len(core)]
-                d = get_diff(prev_x, next_x, segSeqD)
-                if segSeqD[abs(x)][2] - segSeqD[abs(x)][1] < 1000 and d is not None and d < ConfigVars.fb_dist_cut:
-                    continue
-                kept.append(x)
-
-            if kept and len(kept) < len(core):
-                cycle = (kept + [kept[0]]) if is_closed else kept
-
-        hit_valid_sv = False
-        isBFBelem = False
-        illegalBFB = False
-        for a, b in zip(cycle[:-1], cycle[1:]):
-            # changes direction on same chrom
-            diff = get_diff(a, b, segSeqD)
-            aSize = get_size([a, ], segSeqD)
-            bSize = get_size([b, ], segSeqD)
-            if aSize < ConfigVars.minCycleSize and bSize < ConfigVars.minCycleSize:
-                continue
-
-            # check if front and back are connected via everted edge
-            front_to_back_connection = amp_encompassed(cycle, segSeqD, graphf, add_chr_tag)
-            if front_to_back_connection:
-                illegalBFB = True
-                hit_valid_sv = True
-
-            else:
-                if a * b < 0 and segSeqD[abs(a)][0] == segSeqD[abs(b)][0]:
-                    hit_valid_sv = True
-                    if diff is not None and diff < ConfigVars.fb_dist_cut:
-                        isBFBelem = True
-                        FB_breaks += cycleCNs[ind]
-
-                    else:
-                        distal_breaks += cycleCNs[ind]
-
-                elif diff is None or diff > ConfigVars.tot_min_del:
-                    hit_valid_sv = True
-                    distal_breaks += cycleCNs[ind]
-
-                if segSeqD[abs(a)][0] != segSeqD[abs(b)][0] and not (a == 0 or b == 0):
-                    illegalBFB = True
-
-        if illegalBFB:
-            isBFBelem = False
-
-        ocsize = get_size(ocycle, segSeqD)
-        # trivial path
-        if ocycle[0] == 0 and not hit_valid_sv and ocsize > 100000:
-            lin_breaks += cycleCNs[ind]
-
-        if isBFBelem:
-            tot_bfb_supp_cycles += 1
-            bfb_weight += cycleCNs[ind]
-            bfb_cycle_inds.append(ind)
-
-        elif ocycle[0] != 0 and ocsize > 30000:
-            non_bfb_cycle_weight += cycleCNs[ind]
-            non_bfb_cycle_inds.append(ind)
-
-    hasEC = nonbfb_cycles_are_ecdna(non_bfb_cycle_inds, cycleList, segSeqD, cycleCNs, graph_cns, amp_id=amp_id)
-    minBFBCyclesRequired = 2
-
-    if set(bfb_cycle_inds).issubset(set(invalidInds)):
-        return 0, 0, 0, False, non_bfb_cycle_inds, []
-
-    if FB_breaks > 1.5 and tot_bfb_supp_cycles >= minBFBCyclesRequired:
-        tot = float(FB_breaks + distal_breaks + lin_breaks)
-        return FB_breaks / tot, distal_breaks / tot, bfb_weight / (non_bfb_cycle_weight + bfb_weight), hasEC, \
-               non_bfb_cycle_inds, bfb_cycle_inds
-
-    return 0, 0, 0, False, non_bfb_cycle_inds, bfb_cycle_inds
+    return 0, 0, 0, False, ev.nonbfb_cycle_inds, ev.bfb_inds
 
 
 def check_max_cn(ec_cycle_inds, cycleList, segSeqD, graph_cns):

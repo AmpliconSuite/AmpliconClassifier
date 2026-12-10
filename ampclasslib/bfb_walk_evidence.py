@@ -1,0 +1,166 @@
+"""Native BFB evidence from the walks (cycles and paths) of a decomposition.
+
+Each walk is normalized, each step of it labelled, and the labels summed over the amplicon, weighted by walk
+copy count. cycles_file_bfb_props() in amplicon_classifier.py applies the gate (BFBEvidence.passes_gate) and turns the
+summary into the proportions classifyBFB() scores.
+"""
+from dataclasses import dataclass, field
+
+from ampclasslib.ac_util import ConfigVars, get_diff, isCircular, min_max_cycle_posns
+
+FOLDBACK = "foldback"        # same chromosome, opposite orientation, ends < fb_dist_cut apart
+DISTAL = "distal"            # any other SV junction (incl. interchromosomal and wide inversions)
+REFERENCE = "reference"      # reference-adjacent step, or a gap <= tot_min_del
+ENCOMPASSED = "encompassed"  # the walk's first and last positions are joined by an everted edge
+SKIPPED = "skipped"          # both segments < minCycleSize
+
+def seg_len(s, segSeqD):
+    return segSeqD[abs(s)][2] - segSeqD[abs(s)][1]
+
+
+def walk_size(walk, segSeqD):
+    return sum(seg_len(s, segSeqD) for s in walk)
+
+
+def normalize_walk(walk, segSeqD):
+    """The walk as scored: closed walks repeat their first segment at the end, segments of <= 1 bp (incl. the
+    source segment 0) are dropped, and < 1 kbp out-and-back excursions (neighbors rejoin within fb_dist_cut,
+    e.g. a small insertion at a foldback) are elided so the underlying foldback is seen."""
+    w = list(walk)
+    if w[0] != 0:
+        w.append(w[0])
+
+    w = [x for x in w if seg_len(x, segSeqD) > 1]
+    if not w:
+        return w
+
+    is_closed = len(w) > 1 and w[0] == w[-1]
+    core = w[:-1] if is_closed else w
+    if len(core) > 2:
+        kept = []
+        for i, x in enumerate(core):
+            d = get_diff(core[i - 1], core[(i + 1) % len(core)], segSeqD)
+            if seg_len(x, segSeqD) < 1000 and d is not None and d < ConfigVars.fb_dist_cut:
+                continue
+            kept.append(x)
+
+        if kept and len(kept) < len(core):
+            w = (kept + [kept[0]]) if is_closed else kept
+
+    return w
+
+
+def everted_edge_keys(graphf, add_chr_tag):
+    """(chrom1, pos1, chrom2, pos2) of every discordant + -> - edge in the graph."""
+    keys = set()
+    with open(graphf) as infile:
+        for line in infile:
+            if line.startswith("discordant"):
+                s1, s2 = line.rsplit()[1].rsplit("->")
+                c1, p1 = s1.rsplit(":")[0], s1.rsplit(":")[1]
+                c2, p2 = s2.rsplit(":")[0], s2.rsplit(":")[1]
+                if add_chr_tag and not c1.startswith('chr'):
+                    c1 = "chr" + c1
+                    c2 = "chr" + c2
+
+                if p1[-1] == "+" and p2[-1] == "-":
+                    keys.add((c1, int(p1[:-1]), c2, int(p2[:-1])))
+
+    return keys
+
+
+def walk_encompasses_amplicon(walk, segSeqD, everted_keys):
+    """True if an everted edge joins the end of the walk's highest segment to the start of its lowest."""
+    if not isCircular(walk):
+        return False
+
+    _, _, (ca, pal), (cb, pbr) = min_max_cycle_posns(walk, segSeqD)
+    return (cb, pbr, ca, pal) in everted_keys
+
+
+def label_walk_steps(walk, segSeqD, everted_keys):
+    """[(label, interchromosomal)] for each step of a normalized walk."""
+    steps = []
+    encompassed = None
+    for a, b in zip(walk[:-1], walk[1:]):
+        if seg_len(a, segSeqD) < ConfigVars.minCycleSize and seg_len(b, segSeqD) < ConfigVars.minCycleSize:
+            steps.append((SKIPPED, False))
+            continue
+
+        if encompassed is None:
+            encompassed = walk_encompasses_amplicon(walk, segSeqD, everted_keys)
+
+        if encompassed:
+            steps.append((ENCOMPASSED, False))
+            continue
+
+        same_chrom = segSeqD[abs(a)][0] == segSeqD[abs(b)][0]
+        diff = get_diff(a, b, segSeqD)
+        if a * b < 0 and same_chrom:
+            label = FOLDBACK if diff is not None and diff < ConfigVars.fb_dist_cut else DISTAL
+        elif diff is None or diff > ConfigVars.tot_min_del:
+            label = DISTAL
+        else:
+            label = REFERENCE
+
+        steps.append((label, not same_chrom and a != 0 and b != 0))
+
+    return steps
+
+
+@dataclass
+class BFBEvidence:
+    foldback_weight: float = 0.0      # sum over foldback steps of walk CN
+    distal_weight: float = 0.0        # sum over distal steps of walk CN
+    linear_weight: float = 0.0        # CN of open walks > 100 kbp without SV steps
+    bfb_walk_weight: float = 0.0      # CN of BFB walks
+    nonbfb_cycle_weight: float = 0.0  # CN of closed non-BFB walks > 30 kbp
+    bfb_foldbacks: int = 0            # foldback steps in BFB walks
+    bfb_inds: list = field(default_factory=list)
+    nonbfb_cycle_inds: list = field(default_factory=list)
+
+    def passes_gate(self):
+        return (self.foldback_weight > ConfigVars.min_fb_break_weight and len(self.bfb_inds) >= ConfigVars.min_bfb_walks
+                and self.bfb_foldbacks >= ConfigVars.min_bfb_foldbacks)
+
+    def proportions(self):
+        """(foldback share of break weight, distal share of break weight, BFB share of walk weight)"""
+        tot = float(self.foldback_weight + self.distal_weight + self.linear_weight)
+        return (self.foldback_weight / tot, self.distal_weight / tot,
+                self.bfb_walk_weight / (self.nonbfb_cycle_weight + self.bfb_walk_weight))
+
+
+def summarize_bfb_evidence(cycleList, segSeqD, cycleCNs, everted_keys):
+    """BFBEvidence over all walks. A BFB walk has a foldback step and neither an interchromosomal step nor an
+    everted edge joining its ends."""
+    ev = BFBEvidence()
+    for ind, ocycle in enumerate(cycleList):
+        walk = normalize_walk(ocycle, segSeqD)
+        if not walk:
+            continue
+
+        cn = cycleCNs[ind]
+        foldbacks = 0
+        any_sv = illegal = False
+        for label, interchrom in label_walk_steps(walk, segSeqD, everted_keys):
+            if label == FOLDBACK:
+                ev.foldback_weight += cn
+                foldbacks += 1
+            elif label == DISTAL:
+                ev.distal_weight += cn
+            any_sv |= label in (FOLDBACK, DISTAL, ENCOMPASSED)
+            illegal |= label == ENCOMPASSED or interchrom
+
+        size = walk_size(ocycle, segSeqD)
+        if ocycle[0] == 0 and not any_sv and size > 100000:
+            ev.linear_weight += cn
+
+        if foldbacks and not illegal:
+            ev.bfb_inds.append(ind)
+            ev.bfb_walk_weight += cn
+            ev.bfb_foldbacks += foldbacks
+        elif ocycle[0] != 0 and size > 30000:
+            ev.nonbfb_cycle_weight += cn
+            ev.nonbfb_cycle_inds.append(ind)
+
+    return ev

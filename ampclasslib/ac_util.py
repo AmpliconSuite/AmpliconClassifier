@@ -30,6 +30,11 @@ class ConfigVars:
         # bfb-related items
         min_fb_read_prop = 0.25
         fb_break_weight_prop = 0.3
+        # native BFB walk gate (cycles_file_bfb_props): foldback CN weight > min_fb_break_weight, at least
+        # min_bfb_walks BFB walks and at least min_bfb_foldbacks foldback steps in those walks
+        min_fb_break_weight = 1.5
+        min_bfb_walks = 2
+        min_bfb_foldbacks = 2
         # Max distance (bp) between the two ends of a same-chromosome, same-orientation SV for it to count
         # as a foldback; a BFB foldback folds back on itself near the breakage point. Also reused in
         # classifyBFB as the minimum amplified size (tot_over_min_cn) for a native BFB call.
@@ -391,33 +396,6 @@ def min_max_cycle_posns(cycle, segSeqD):
     cb, pbr = segSeqD[maxSeg][0], segSeqD[maxSeg][2]
 
     return minSeg, maxSeg, (ca, pal), (cb, pbr)
-
-
-# determine if a cyclic path front and back are connected by everted edge
-# return true if connected, false if not connected or not a cyclic path
-def amp_encompassed(cycle, segSeqD, graphf, add_chr_tag):
-    if not isCircular(cycle):
-        return False
-
-    minSeg, maxSeg, (ca, pal), (cb, pbr) = min_max_cycle_posns(cycle, segSeqD)
-    # is there an everted edge joining them?
-    with open(graphf) as infile:
-        for line in infile:
-            fields = line.rsplit()
-            if line.startswith("discordant"):
-                s1, s2 = fields[1].rsplit("->")
-                c1, p1, d1 = s1.rsplit(":")[0],  int(s1.rsplit(":")[1][:-1]), s1.rsplit(":")[1][-1]
-                c2, p2, d2 = s2.rsplit(":")[0], int(s2.rsplit(":")[1][:-1]), s2.rsplit(":")[1][-1]
-                if add_chr_tag and not c1.startswith('chr'):
-                    c1 = "chr" + c1
-                    c2 = "chr" + c2
-
-                # first must be +, second must be -
-                if d1 == "+" and d2 == "-" and ca == c2 and cb == c1:
-                    if pbr - 1 < p1 < pbr + 1 and pal - 1 < p2 < pal + 1:
-                        return True
-
-    return False
 
 
 # Input and data prep
