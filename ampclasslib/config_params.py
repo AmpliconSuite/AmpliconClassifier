@@ -20,6 +20,9 @@ DEFAULT_CONFIG = {
     "ampLenOverMinCN": 5000,  # amount of amplicon over minimum CN to trigger focal amp call
     "cycCut": 0.12,           # minimum proportion cycle weight in cyclic path for ecDNA
     "compCut": 0.3,           # minimum proportion cycle weight in complex cyclic path for complex ecDNA
+    "rearr_cnc_min_edges": 5,     # rearrangement edges that make an otherwise Linear amplicon Complex-non-cyclic
+    "rearr_cnc_require_invalid_mass": True,  # apply that rule only to profiles with No amp/Invalid mass
+    "rearr_cnc_min_amp_len": 0,   # minimum bp amplified over min_amp_cn for that rule
     "min_amp_cn": 4.5,        # minimum CN for focal amp
     "sig_amp": 7,             # minimum CN for significantly amplified focal amp
     "high_amp": 12,           # minimum CN for high CN focal amp
@@ -33,6 +36,9 @@ DEFAULT_CONFIG = {
     # bfb-related items
     "min_fb_read_prop": 0.25,          # min proportion of SV reads in foldbacks to call BFB
     "fb_break_weight_prop": 0.3,       # min proportion of utilized path/cycle SVs supporting BFB foldbacks (weighted by flow)
+    "min_fb_break_weight": 1.5,        # native BFB: min foldback steps in paths/cycles, weighted by path/cycle CN
+    "min_bfb_walks": 2,                # native BFB: min paths/cycles with a foldback (and no interchromosomal step)
+    "min_bfb_foldbacks": 2,            # native BFB: min foldback steps in those paths/cycles
     "fb_dist_cut": 50000,              # max distance between ends for inversion to be foldback (BFBArchitect is fixed at 50000; keep matched)
     "max_foldback_edges_qc": 100,      # max foldback edge count before treating the amplicon as a QC artifact
     "max_nonbfb_break_weight": 0.5,    # max proportion of utilized path/cycle SVs supporting non-foldback connections
@@ -57,8 +63,20 @@ DEFAULT_CONFIG = {
     "tid_tight_fb_size": 50000,          # foldback span (bp) below which the relaxed ratio cap applies
     "tid_max_foldback_span": 1000000,    # maximum allowed span (bp) for either selected foldback (C1b)
     "tid_close_endpoint_dist": 25000,    # C1b carve-out: waive span limit if foldback endpoints are within this distance
-    "tid_max_inner_cn": 12              # maximum CN of any inner segment for TID (C3c); reuses high_amp scale
+    "tid_max_inner_cn": 12,             # maximum CN of any inner segment for TID (C3c); reuses high_amp scale
+
+    # Values used instead of the above for amplicons whose cycles file has the '#CycleExtractor' header.
+    # CycleExtractor walks end at copy-number steps and often hold several foldbacks, so AA-tuned rules undercount
+    # rearranged and BFB structure. Keys given in a custom config replace these defaults one by one.
+    "cycleextractor_overrides": {
+        "rearr_cnc_require_invalid_mass": False,
+        "rearr_cnc_min_amp_len": 5000,
+        "min_bfb_walks": 1
+    }
 }
+
+BOOLEAN_PARAMS = {"rearr_cnc_require_invalid_mass"}
+OVERRIDE_PARAMS = ("cycleextractor_overrides",)
 
 
 def get_default_config_path():
@@ -106,6 +124,16 @@ def create_default_config_file():
     return config_path
 
 
+def _validate_value(param, value, name):
+    if param in BOOLEAN_PARAMS:
+        if not isinstance(value, bool):
+            raise ValueError("{} must be true or false".format(name))
+    elif isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError("{} must be a number".format(name))
+    elif value < 0:
+        raise ValueError("{} must be non-negative".format(name))
+
+
 def validate_config(config):
     """
     Ensure config has all required keys and validate values.
@@ -119,13 +147,23 @@ def validate_config(config):
     # Ensure all required keys exist, fill with defaults if missing
     for key, default_value in DEFAULT_CONFIG.items():
         if key not in config:
-            config[key] = default_value
+            config[key] = dict(default_value) if isinstance(default_value, dict) else default_value
 
-    # Validate numeric values are non-negative
-    numeric_params = list(DEFAULT_CONFIG.keys())
-    for param in numeric_params:
-        if config[param] < 0:
-            raise ValueError("{} must be non-negative".format(param))
+    # Override blocks: keys given replace the defaults one by one
+    for block in OVERRIDE_PARAMS:
+        if not isinstance(config[block], dict):
+            raise ValueError("{} must be an object of parameter values".format(block))
+        merged = dict(DEFAULT_CONFIG[block])
+        merged.update(config[block])
+        for key, value in merged.items():
+            if key not in DEFAULT_CONFIG or key in OVERRIDE_PARAMS:
+                raise ValueError("{} has unknown parameter {}".format(block, key))
+            _validate_value(key, value, block + "." + key)
+        config[block] = merged
+
+    for param in DEFAULT_CONFIG:
+        if param not in OVERRIDE_PARAMS:
+            _validate_value(param, config[param], param)
 
     # Validate percentage/ratio values
     if not 0 <= config["decomposition_strictness"] <= 1:

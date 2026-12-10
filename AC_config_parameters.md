@@ -12,6 +12,7 @@ This document describes all configuration parameters available in AmpliconClassi
 - [Decomposition Parameters](#decomposition-parameters)
 - [Low-Complexity Filtering Parameters](#low-complexity-filtering-parameters)
 - [BFB (Breakage-Fusion-Bridge) Parameters](#bfb-breakage-fusion-bridge-parameters)
+- [CycleExtractor Parameter Values](#cycleextractor-parameter-values)
 
 ---
 
@@ -79,6 +80,19 @@ This document describes all configuration parameters available in AmpliconClassi
 - **Default:** 0.3
 - **Description:** Minimum proportion of cycle weight attributed to "complex" (complex non-cyclic and cyclic) structures for classification purposes.
 - **Usage:** Used in `classifyAmpliconProfile()` as an alternative pathway for classification when cyclic signatures don't dominate.
+
+### `rearr_cnc_min_edges`
+- **Default:** 5
+- **Description:** Number of rearrangement edges in the graph (same-orientation edges, or edges whose ends are more than `fb_dist_cut` apart) at which an amplicon that would otherwise be Linear is classified Complex-non-cyclic.
+- **Usage:** In `classifyAmpliconProfile()`, applied when a profile has No amp/Invalid mass and Linear/Invalid > 0.25, and, if `rearr_cnc_require_invalid_mass` is false, also when Linear is the largest category.
+
+### `rearr_cnc_require_invalid_mass`
+- **Default:** true
+- **Description:** Whether the rearrangement-count rule above needs No amp/Invalid mass in the profile. AA decompositions usually give rearranged amplicons some Invalid mass; CycleExtractor decompositions rarely do, so the rule would never apply to them.
+
+### `rearr_cnc_min_amp_len`
+- **Default:** 0 (bp)
+- **Description:** Minimum length amplified over `min_amp_cn` for the rearrangement-count rule to give Complex-non-cyclic.
 
 ---
 
@@ -151,6 +165,21 @@ BFB is a specific type of genomic amplification mechanism characterized by inver
   - In `compute_f_from_AA_graph()`, inversions are only counted as foldbacks if they are on the same chromosome and within this distance
   - In `cycles_file_bfb_props()`, used to distinguish foldback breaks from distal breaks
   - In `summarize_breakpoints()` (`ac_annotation.py`), same-orientation inversions within this distance are labeled `foldback` in the `*_SV_summaries/` tables
+
+### `min_fb_break_weight`
+- **Default:** 1.5
+- **Description:** Minimum foldback weight for native (cycles-file) BFB evidence: the number of foldback steps in all paths/cycles, each weighted by its path/cycle copy count.
+- **Usage:** Gate in `cycles_file_bfb_props()` (via `ampclasslib/bfb_walk_evidence.py`); below it the BFB proportions are reported as 0.
+
+### `min_bfb_walks`
+- **Default:** 2
+- **Description:** Minimum number of BFB paths/cycles: those with a foldback step and with neither an interchromosomal step nor an everted edge joining their ends.
+- **Usage:** Gate in `cycles_file_bfb_props()`.
+
+### `min_bfb_foldbacks`
+- **Default:** 2
+- **Description:** Minimum number of foldback steps in the BFB paths/cycles. With the default `min_bfb_walks` of 2 this changes nothing (each BFB path/cycle has a foldback step); it lets a single path/cycle that crosses two or more foldbacks qualify when `min_bfb_walks` is 1.
+- **Usage:** Gate in `cycles_file_bfb_props()`.
 
 ### `max_foldback_edges_qc`
 - **Default:** 100
@@ -238,6 +267,15 @@ Some parameters can be overridden directly via command-line arguments:
     "decomposition_strictness": 0.15
 }
 ```
+
+---
+
+## CycleExtractor Parameter Values
+
+### `cycleextractor_overrides`
+- **Default:** `{"rearr_cnc_require_invalid_mass": false, "rearr_cnc_min_amp_len": 5000, "min_bfb_walks": 1}`
+- **Description:** Parameter values used instead of the ones above for amplicons whose cycles file starts with CycleExtractor's `#CycleExtractor <version>` header. CycleExtractor walks end at copy-number steps rather than running to the amplicon ends, so rearranged walks carry less of the amplified mass, and one walk often crosses several foldbacks of a BFB structure. Amplicons from AmpliconArchitect (and CoRAL) keep the values above, so one run can mix both.
+- **Usage:** `process_amplicon()` detects the header and applies these values while that amplicon is classified (logged on its "Classification started" line). Any parameter in this file can be given; keys in a custom config replace the defaults one by one.
 
 ---
 

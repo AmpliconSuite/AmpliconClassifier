@@ -1,4 +1,5 @@
 from collections import defaultdict
+import contextlib
 import logging
 
 logger = logging.getLogger(__name__)
@@ -19,6 +20,13 @@ class ConfigVars:
         ampLenOverMinCN = 5000
         cycCut = 0.12
         compCut = 0.3
+        # rearrangement-count CNC rule in classifyAmpliconProfile(): an amplicon that would be Linear is
+        # Complex-non-cyclic if it has >= rearr_cnc_min_edges rearrangement edges and >= rearr_cnc_min_amp_len bp
+        # amplified over min_amp_cn. With rearr_cnc_require_invalid_mass the rule only applies to profiles with
+        # No amp/Invalid mass (and Linear/Invalid > 0.25), as it always has for AA decompositions.
+        rearr_cnc_min_edges = 5
+        rearr_cnc_require_invalid_mass = True
+        rearr_cnc_min_amp_len = 0
         min_amp_cn = 4.5
         sig_amp = 7
         high_amp = 12
@@ -71,6 +79,32 @@ class ConfigVars:
         tid_max_foldback_span = 1000000
         tid_close_endpoint_dist = 25000
         tid_max_inner_cn = 12
+
+        # values used instead of the above for amplicons whose cycles file comes from CycleExtractor
+        cycleextractor_overrides = {"rearr_cnc_require_invalid_mass": False, "rearr_cnc_min_amp_len": 5000,
+                                    "min_bfb_walks": 1}
+
+
+@contextlib.contextmanager
+def config_overrides(overrides):
+    """Temporarily set ConfigVars attributes (e.g. cycleextractor_overrides for one amplicon)."""
+    old = {k: getattr(ConfigVars, k) for k in overrides}
+    for k, v in overrides.items():
+        setattr(ConfigVars, k, v)
+    try:
+        yield
+    finally:
+        for k, v in old.items():
+            setattr(ConfigVars, k, v)
+
+
+def cycles_file_source(cyclef):
+    """'CycleExtractor' if the cycles file carries CycleExtractor's '#CycleExtractor <version>' header, else None."""
+    with open(cyclef) as infile:
+        for line in infile:
+            if line.startswith("#CycleExtractor"):
+                return "CycleExtractor"
+    return None
 
 
 class breakpoint(object):

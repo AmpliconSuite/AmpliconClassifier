@@ -22,7 +22,7 @@ from intervaltree import IntervalTree, Interval
 
 from ampclasslib.ac_annotation import *
 from ampclasslib.ac_io import *
-from ampclasslib.ac_util import ConfigVars, is_human_viral_hybrid, write_patched_graph
+from ampclasslib.ac_util import ConfigVars, config_overrides, cycles_file_source, is_human_viral_hybrid, write_patched_graph
 from ampclasslib.bfb_walk_evidence import everted_edge_keys, summarize_bfb_evidence
 from ampclasslib.classification_records import (
     AmpliconInput, AmpliconRecord, ClassificationContext, Feature, collect_amplicon_records
@@ -658,10 +658,7 @@ def classifyAmpliconProfile(amp_profile, rearr_e, totalCompCyclicCont, totCyclic
 
         elif amp_profile["No amp/Invalid"] > 0:
             if amp_profile["Linear"] / float(amp_profile["No amp/Invalid"]) > 0.25:
-                if rearr_e >= 5:
-                    return "Complex-non-cyclic"
-
-                return "Linear"
+                return rearranged_linear_class(rearr_e, tot_over_min_cn)
 
         if force:
             del amp_profile["No amp/Invalid"]
@@ -669,7 +666,18 @@ def classifyAmpliconProfile(amp_profile, rearr_e, totalCompCyclicCont, totCyclic
                 return "Cyclic"
 
         maxCat = max(amp_profile.items(), key=operator.itemgetter(1))[0]
+        if maxCat == "Linear" and not ConfigVars.rearr_cnc_require_invalid_mass:
+            return rearranged_linear_class(rearr_e, tot_over_min_cn)
+
         return maxCat
+
+
+def rearranged_linear_class(rearr_e, tot_over_min_cn):
+    # a Linear-dominated amplicon with many rearrangement edges is Complex-non-cyclic
+    if rearr_e >= ConfigVars.rearr_cnc_min_edges and tot_over_min_cn >= ConfigVars.rearr_cnc_min_amp_len:
+        return "Complex-non-cyclic"
+
+    return "Linear"
 
 
 def classifyBFB(fb_read_prop, fb_bwp, nonbfb_sig, bfb_cyc_ratio, maxCN, tot_over_min_cn):
@@ -1937,19 +1945,29 @@ def warn_if_chrom_names_mismatch(amplicon_input, segSeqD, context):
             logger.warning("Warning! --ref GRCh37 was set, but chromosome naming is not consistent with GRCh37 ('1', '2', etc.)\n")
 
 
+def parameter_overrides_for(cycles_file):
+    # CycleExtractor decompositions are classified with ConfigVars.cycleextractor_overrides
+    if cycles_file_source(cycles_file) == "CycleExtractor":
+        return "CycleExtractor", ConfigVars.cycleextractor_overrides
+    return None, {}
+
+
 def process_amplicon(amplicon_input, context):
-    logger.info("Classification started: {} {}".format(
-        amplicon_input.sample_name, amplicon_input.amplicon_number
+    source, overrides = parameter_overrides_for(amplicon_input.cycles_file)
+    logger.info("Classification started: {} {}{}".format(
+        amplicon_input.sample_name, amplicon_input.amplicon_number,
+        " ({} walks: using cycleextractor_overrides)".format(source) if overrides else ""
     ))
-    segSeqD, cycleList, cycleCNs, lc_filtered_cycle_count = parseCycle(
-        amplicon_input.cycles_file, amplicon_input.graph_file, context.add_chr_tag, context.lcD,
-        context.patch_links
-    )
-    warn_if_chrom_names_mismatch(amplicon_input, segSeqD, context)
-    return run_classification(
-        amplicon_input, segSeqD, cycleList, cycleCNs, lc_filtered_cycle_count,
-        context.lcD, context.gene_lookup, context.ncRNA_lookup
-    )
+    with config_overrides(overrides):
+        segSeqD, cycleList, cycleCNs, lc_filtered_cycle_count = parseCycle(
+            amplicon_input.cycles_file, amplicon_input.graph_file, context.add_chr_tag, context.lcD,
+            context.patch_links
+        )
+        warn_if_chrom_names_mismatch(amplicon_input, segSeqD, context)
+        return run_classification(
+            amplicon_input, segSeqD, cycleList, cycleCNs, lc_filtered_cycle_count,
+            context.lcD, context.gene_lookup, context.ncRNA_lookup
+        )
 
 
 def init_worker_context(context):
@@ -2425,6 +2443,8 @@ if __name__ == "__main__":
         sys.exit(1)
 
     set_config_vars(config, args)
+    logger.info("Parameter values for CycleExtractor decompositions: {}".format(
+        ", ".join("{}={}".format(k, v) for k, v in sorted(ConfigVars.cycleextractor_overrides.items()))))
 
     if args.jobs < 1:
         logger.error("--jobs must be >= 1")

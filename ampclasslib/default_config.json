@@ -6,6 +6,9 @@
     "ampLenOverMinCN": 5000,
     "cycCut": 0.12,
     "compCut": 0.3,
+    "rearr_cnc_min_edges": 5,
+    "rearr_cnc_require_invalid_mass": true,
+    "rearr_cnc_min_amp_len": 0,
     "min_amp_cn": 4.5,
     "sig_amp": 7,
     "high_amp": 12,
@@ -17,6 +20,9 @@
     "min_flow": 1.0,
     "min_fb_read_prop": 0.25,
     "fb_break_weight_prop": 0.3,
+    "min_fb_break_weight": 1.5,
+    "min_bfb_walks": 2,
+    "min_bfb_foldbacks": 2,
     "fb_dist_cut": 50000,
     "max_foldback_edges_qc": 100,
     "max_nonbfb_break_weight": 0.5,
@@ -37,5 +43,10 @@
     "tid_tight_fb_size": 50000,
     "tid_max_foldback_span": 1000000,
     "tid_close_endpoint_dist": 25000,
-    "tid_max_inner_cn": 12
+    "tid_max_inner_cn": 12,
+    "cycleextractor_overrides": {
+        "rearr_cnc_require_invalid_mass": false,
+        "rearr_cnc_min_amp_len": 5000,
+        "min_bfb_walks": 1
+    }
 }
