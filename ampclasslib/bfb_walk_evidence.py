@@ -12,7 +12,7 @@ FOLDBACK = "foldback"        # same chromosome, opposite orientation, ends < fb_
 DISTAL = "distal"            # any other SV junction (incl. interchromosomal and wide inversions)
 REFERENCE = "reference"      # reference-adjacent step, or a gap <= tot_min_del
 ENCOMPASSED = "encompassed"  # the walk's first and last positions are joined by an everted edge
-SKIPPED = "skipped"          # both segments < minCycleSize
+SKIPPED = "skipped"          # both segments < minCycleSize (for a foldback: both reference-contiguous runs)
 
 def seg_len(s, segSeqD):
     return segSeqD[abs(s)][2] - segSeqD[abs(s)][1]
@@ -20,6 +20,32 @@ def seg_len(s, segSeqD):
 
 def walk_size(walk, segSeqD):
     return sum(seg_len(s, segSeqD) for s in walk)
+
+
+def reference_contiguous(a, b, segSeqD):
+    """True if b continues a in the reference, in the same orientation (CycleExtractor walks list each graph
+    segment; AA cycles files merge such neighbors into one segment)."""
+    if a == 0 or b == 0 or (a > 0) != (b > 0) or segSeqD[abs(a)][0] != segSeqD[abs(b)][0]:
+        return False
+    if a > 0:
+        return segSeqD[b][1] - segSeqD[a][2] in (0, 1)
+    return segSeqD[-a][1] - segSeqD[-b][2] in (0, 1)
+
+
+def run_lengths(walk, segSeqD):
+    """For each index of the walk: the length of the reference-contiguous run of segments ending there (left) and
+    starting there (right)."""
+    n = len(walk)
+    left, right = [0] * n, [0] * n
+    for i in range(n):
+        left[i] = seg_len(walk[i], segSeqD)
+        if i and reference_contiguous(walk[i - 1], walk[i], segSeqD):
+            left[i] += left[i - 1]
+    for i in range(n - 1, -1, -1):
+        right[i] = seg_len(walk[i], segSeqD)
+        if i < n - 1 and reference_contiguous(walk[i], walk[i + 1], segSeqD):
+            right[i] += right[i + 1]
+    return left, right
 
 
 def normalize_walk(walk, segSeqD):
@@ -82,9 +108,25 @@ def label_walk_steps(walk, segSeqD, everted_keys):
     """[(label, interchromosomal)] for each step of a normalized walk."""
     steps = []
     encompassed = None
-    for a, b in zip(walk[:-1], walk[1:]):
+    runs = None
+    for i, (a, b) in enumerate(zip(walk[:-1], walk[1:])):
+        same_chrom = segSeqD[abs(a)][0] == segSeqD[abs(b)][0]
+        diff = get_diff(a, b, segSeqD)
+        is_foldback = a * b < 0 and same_chrom and diff is not None and diff < ConfigVars.fb_dist_cut
         if seg_len(a, segSeqD) < ConfigVars.minCycleSize and seg_len(b, segSeqD) < ConfigVars.minCycleSize:
-            steps.append((SKIPPED, False))
+            # a foldback between two short segments still counts if the runs of reference-contiguous segments
+            # on either side of it are long enough
+            if not is_foldback:
+                steps.append((SKIPPED, False))
+                continue
+            if runs is None:
+                runs = run_lengths(walk, segSeqD)
+            if runs[0][i] < ConfigVars.minCycleSize and runs[1][i + 1] < ConfigVars.minCycleSize:
+                steps.append((SKIPPED, False))
+                continue
+            if encompassed is None:
+                encompassed = walk_encompasses_amplicon(walk, segSeqD, everted_keys)
+            steps.append((SKIPPED if encompassed else FOLDBACK, False))
             continue
 
         if encompassed is None:
@@ -94,8 +136,6 @@ def label_walk_steps(walk, segSeqD, everted_keys):
             steps.append((ENCOMPASSED, False))
             continue
 
-        same_chrom = segSeqD[abs(a)][0] == segSeqD[abs(b)][0]
-        diff = get_diff(a, b, segSeqD)
         if a * b < 0 and same_chrom:
             label = FOLDBACK if diff is not None and diff < ConfigVars.fb_dist_cut else DISTAL
         elif diff is None or diff > ConfigVars.tot_min_del:

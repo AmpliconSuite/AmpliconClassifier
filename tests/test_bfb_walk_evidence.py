@@ -17,12 +17,14 @@ from ampclasslib.ac_util import ConfigVars
 from ampclasslib.bfb_walk_evidence import (DISTAL, ENCOMPASSED, FOLDBACK, REFERENCE, SKIPPED, everted_edge_keys,
                                            label_walk_steps, normalize_walk)
 
-# 20 kbp chr1 segments in reference order, one chr2 segment, a 500 bp chr1 segment and a 200 kbp chr1 segment.
+# 20 kbp chr1 segments in reference order, one chr2 segment, a 500 bp chr1 segment, a 200 kbp chr1 segment and two
+# contiguous 3 kbp chr1 segments (as CycleExtractor lists them; AA would merge them).
 SEGS = {0: (None, 0, 0),
         1: ("chr1", 1000000, 1020000), 2: ("chr1", 1020001, 1040000),
         3: ("chr1", 1040001, 1060000), 4: ("chr1", 1060001, 1080000),
         5: ("chr2", 5000000, 5020000), 6: ("chr1", 1080001, 1080500),
-        7: ("chr1", 3000000, 3200000)}
+        7: ("chr1", 3000000, 3200000),
+        8: ("chr1", 2000000, 2003000), 9: ("chr1", 2003001, 2006000)}
 
 FB_A = [0, 1, 2, 3, -3, -2, 0]     # one foldback (3+ -> 3-)
 FB_B = [0, 2, -2, -1, 0]           # one foldback (2+ -> 2-)
@@ -32,6 +34,8 @@ TANDEM_CYCLE = [1, 2, 3, 4]        # closed; 4+ -> 1- spans 80 kbp
 TINY_FB = [0, 6, -6, 0]            # foldback between two < minCycleSize segments
 ELIDED = [0, 2, 3, 6, -3, -2, 0]   # 500 bp excursion at the 3+ -> 3- foldback
 TRIVIAL = [0, 7, 0]                # 200 kbp open walk without SVs
+SPLIT_FB = [0, 8, 9, -9, -8, 0]    # foldback between two 3 kbp segments whose runs (8+9) are 6 kbp
+SPLIT_REF = [0, 8, 9, 0]           # reference step between two 3 kbp segments
 
 PLAIN_GRAPH = "discordant\tchr1:1020000+->chr1:1020001+\t3\t10\t0\n"
 EVERTED_GRAPH = "discordant\tchr1:1080000+->chr1:1000000-\t3\t10\t0\n"   # joins the ends of TANDEM_CYCLE
@@ -129,6 +133,8 @@ class WalkStepLabelTests(unittest.TestCase):
         self.assertEqual(self.labels(FB_INTERCHROM)[-1], (DISTAL, True))
         self.assertEqual(self.labels(TANDEM_CYCLE)[-1], (DISTAL, False))
         self.assertEqual(self.labels(TINY_FB), [(SKIPPED, False)])
+        self.assertEqual(self.labels(SPLIT_FB), [(SKIPPED, False), (FOLDBACK, False), (SKIPPED, False)])
+        self.assertEqual(self.labels(SPLIT_REF), [(SKIPPED, False)])
         self.assertEqual(set(self.labels(TANDEM_CYCLE, {("chr1", 1080000, "chr1", 1000000)})), {(ENCOMPASSED, False)})
 
     def test_everted_edge_keys(self):
