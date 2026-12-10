@@ -2099,9 +2099,9 @@ def run_classification(amplicon_input, segSeqD, cycleList, cycleCNs, lc_filtered
 
     if bfb_suppressed_as_artifact:
         bfbClass = False
-        if non_fb_rearr_e >= 4 and tot_over_min_cn > ConfigVars.compCycContCut and maxCN > ConfigVars.sig_amp:
+        if non_fb_rearr_e >= 4 and tot_over_min_cn > ConfigVars.fb_artifact_min_amp_len and maxCN > ConfigVars.sig_amp:
             ampClass = "Complex-non-cyclic"
-        elif tot_over_min_cn > ConfigVars.compCycContCut and maxCN > ConfigVars.sig_amp:
+        elif tot_over_min_cn > ConfigVars.fb_artifact_min_amp_len and maxCN > ConfigVars.sig_amp:
             ampClass = "Linear"
         else:
             ampClass = INVALID_CLASS

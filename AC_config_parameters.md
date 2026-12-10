@@ -64,7 +64,7 @@ This document describes all configuration parameters available in AmpliconClassi
 ### `compCycContCut`
 - **Default:** 50000 (bp)
 - **Description:** Minimum total size of complex cycles for classifying an amplicon as containing complex cyclic structures. This is specifically for complex (rearranged) cycles.
-- **Usage:** Used in `classifyAmpliconProfile()` to determine if complex cyclic content is substantial enough to classify the amplicon as "Cyclic".
+- **Usage:** Used in `classifyAmpliconProfile()` to determine if complex cyclic content is substantial enough to classify the amplicon as "Cyclic". CycleExtractor amplicons use 500000 (see `cycleextractor_overrides`): CycleExtractor closes many walks into cycles that AA leaves open, so its cyclic content passes 50000 for amplicons AA calls Linear or Complex-non-cyclic.
 
 ### `anyCycContcut`
 - **Default:** 10000 (bp)
@@ -158,6 +158,11 @@ BFB is a specific type of genomic amplification mechanism characterized by inver
 - **Description:** Minimum proportion of utilized path/cycle structural variants that must support BFB foldback patterns, where each SV is weighted by the path/cycle's assigned CN. This measures how dominant the BFB signature is among all structural variants in the amplicon, weighted by how dominant the path/cycle is.
 - **Usage:** In `classifyBFB()`, if `fb_bwp < fb_break_weight_prop`, BFB classification is rejected.
 
+### `bfb_linear_walk_weight`
+- **Default:** 1.0 (0 for CycleExtractor decompositions)
+- **Description:** Multiplier on the CN of open paths longer than 100 kbp without SV steps when they are added to the break weight that `fb_break_weight_prop` and `max_nonbfb_break_weight` divide by. These paths dilute the foldback share of large, mostly linear amplicons. CycleExtractor puts the bulk of a BFB amplicon's CN into such paths and the foldbacks into low-CN walks, so it leaves them out.
+- **Usage:** `BFBEvidence.proportions()` in `ampclasslib/bfb_walk_evidence.py`.
+
 ### `fb_dist_cut`
 - **Default:** 50000 (bp)
 - **Description:** Maximum distance between breakpoint ends for an inversion to be classified as a foldback. Foldbacks are short-range inversions, so inversions spanning longer distances are not considered foldbacks.
@@ -185,6 +190,11 @@ BFB is a specific type of genomic amplification mechanism characterized by inver
 - **Default:** 100
 - **Description:** Maximum number of foldback discordant edges allowed before the amplicon is treated as a foldback-orientation QC artifact.
 - **Usage:** If `compute_f_from_AA_graph()` finds more than this many foldback edges, AmpliconClassifier suppresses native BFB calls and skips BFBArchitect for that amplicon regardless of foldback read fraction. This catches cases with many low-support foldback-like edges where non-foldback read support keeps `foldback_read_prop` below the artifact threshold.
+
+### `fb_artifact_min_amp_len`
+- **Default:** 50000 (bp)
+- **Description:** When the foldbacks of an amplicon are judged artifactual (`max_foldback_edges_qc` or the foldback-density check), BFB and ecDNA are suppressed and the amplicon keeps a Linear or Complex-non-cyclic call only if more than this many bp are amplified over `min_amp_cn` and its maximum CN is above `sig_amp`; otherwise it is Invalid.
+- **Usage:** Used in `process_amplicon()`. It had the same value as `compCycContCut`, which it used before AC 2.1.
 
 ### `max_nonbfb_break_weight`
 - **Default:** 0.5
@@ -273,7 +283,7 @@ Some parameters can be overridden directly via command-line arguments:
 ## CycleExtractor Parameter Values
 
 ### `cycleextractor_overrides`
-- **Default:** `{"rearr_cnc_require_invalid_mass": false, "rearr_cnc_min_amp_len": 5000, "min_bfb_walks": 1}`
+- **Default:** `{"rearr_cnc_require_invalid_mass": false, "rearr_cnc_min_amp_len": 5000, "min_bfb_walks": 1, "bfb_linear_walk_weight": 0, "compCycContCut": 500000}`
 - **Description:** Parameter values used instead of the ones above for amplicons whose cycles file starts with CycleExtractor's `#CycleExtractor <version>` header. CycleExtractor walks end at copy-number steps rather than running to the amplicon ends, so rearranged walks carry less of the amplified mass, and one walk often crosses several foldbacks of a BFB structure. Amplicons from AmpliconArchitect (and CoRAL) keep the values above, so one run can mix both.
 - **Usage:** `process_amplicon()` detects the header and applies these values while that amplicon is classified (logged on its "Classification started" line). Any parameter in this file can be given; keys in a custom config replace the defaults one by one.
 
@@ -286,6 +296,7 @@ Multiple parameters work together to define amplicon size thresholds:
 - `minCycleSize`: Base minimum size
 - `anyCycContcut`: Minimum cyclic content
 - `compCycContCut`: Minimum complex cyclic content
+- `fb_artifact_min_amp_len`: Minimum amplified size kept when foldbacks are judged artifactual
 - `ampLenOverMinCN`: Minimum high-CN content
 
 ### Copy Number Hierarchy

@@ -99,6 +99,14 @@ class BFBWalkEvidenceTests(unittest.TestCase):
     def test_trivial_long_path_adds_linear_weight(self):
         self.assertEqual(self.props([FB_A, FB_B, TRIVIAL], [3, 3, 3]), (0.6667, 0.0, 1.0, False, [], [0, 1]))
 
+    def test_linear_walk_weight_scales_linear_weight(self):
+        # CycleExtractor value 0: long SV-free paths do not dilute the foldback share
+        with config(bfb_linear_walk_weight=0.5):
+            self.assertEqual(self.props([FB_A, FB_B, TRIVIAL], [3, 3, 6]), (0.6667, 0.0, 1.0, False, [], [0, 1]))
+        with config(bfb_linear_walk_weight=0.0):
+            self.assertEqual(self.props([FB_INTERCHROM, FB_A, FB_B, TRIVIAL], [3, 3, 3, 30]),
+                             (0.75, 0.25, 1.0, False, [], [1, 2]))
+
     def test_low_foldback_weight_fails(self):
         self.assertEqual(self.props([FB_A, FB_B], [0.7, 0.7]), (0, 0, 0, False, [], [0, 1]))
 

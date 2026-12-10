@@ -38,6 +38,9 @@ class ConfigVars:
         # bfb-related items
         min_fb_read_prop = 0.25
         fb_break_weight_prop = 0.3
+        # multiplier on the CN of open paths > 100 kbp without SV steps (linear_weight), which dilutes
+        # fb_break_weight_prop; 0 leaves them out
+        bfb_linear_walk_weight = 1.0
         # native BFB walk gate (cycles_file_bfb_props): foldback CN weight > min_fb_break_weight, at least
         # min_bfb_walks BFB walks and at least min_bfb_foldbacks foldback steps in those walks
         min_fb_break_weight = 1.5
@@ -51,6 +54,8 @@ class ConfigVars:
         fb_dist_cut = 50000
         min_flow = 1.0
         max_foldback_edges_qc = 100
+        # bp over min_amp_cn needed to keep a Linear/CNC call when the foldbacks are judged artifactual
+        fb_artifact_min_amp_len = 50000
         # Foldback density limit for the dense_foldback_artifact QC: more than 2 foldbacks at more than
         # one per min_bp_per_foldback bp of amplicon sequence is taken as artifactual inversions (e.g.
         # library/alignment artifacts), not BFB, and suppresses BFB/ecDNA calls and BFBArchitect.
@@ -82,7 +87,8 @@ class ConfigVars:
 
         # values used instead of the above for amplicons whose cycles file comes from CycleExtractor
         cycleextractor_overrides = {"rearr_cnc_require_invalid_mass": False, "rearr_cnc_min_amp_len": 5000,
-                                    "min_bfb_walks": 1}
+                                    "min_bfb_walks": 1, "bfb_linear_walk_weight": 0.0,
+                                    "compCycContCut": 500000}
 
 
 @contextlib.contextmanager

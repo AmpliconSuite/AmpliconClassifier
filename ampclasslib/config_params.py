@@ -36,11 +36,13 @@ DEFAULT_CONFIG = {
     # bfb-related items
     "min_fb_read_prop": 0.25,          # min proportion of SV reads in foldbacks to call BFB
     "fb_break_weight_prop": 0.3,       # min proportion of utilized path/cycle SVs supporting BFB foldbacks (weighted by flow)
+    "bfb_linear_walk_weight": 1.0,     # weight of long SV-free open paths in the denominator of that proportion
     "min_fb_break_weight": 1.5,        # native BFB: min foldback steps in paths/cycles, weighted by path/cycle CN
     "min_bfb_walks": 2,                # native BFB: min paths/cycles with a foldback (and no interchromosomal step)
     "min_bfb_foldbacks": 2,            # native BFB: min foldback steps in those paths/cycles
     "fb_dist_cut": 50000,              # max distance between ends for inversion to be foldback (BFBArchitect is fixed at 50000; keep matched)
     "max_foldback_edges_qc": 100,      # max foldback edge count before treating the amplicon as a QC artifact
+    "fb_artifact_min_amp_len": 50000,  # bp over min_amp_cn needed to keep a Linear/CNC call when foldbacks are judged artifactual
     "max_nonbfb_break_weight": 0.5,    # max proportion of utilized path/cycle SVs supporting non-foldback connections
     "min_bfb_cycle_weight_ratio": 0.6,  # minimum flow*length weighted proportion of BFB-like paths/cycles for BFB
     "min_bfb_feature_size": 5000,      # minimum BFB feature size (bp) after CN trimming; smaller features are dropped
@@ -71,7 +73,9 @@ DEFAULT_CONFIG = {
     "cycleextractor_overrides": {
         "rearr_cnc_require_invalid_mass": False,
         "rearr_cnc_min_amp_len": 5000,
-        "min_bfb_walks": 1
+        "min_bfb_walks": 1,
+        "bfb_linear_walk_weight": 0.0,
+        "compCycContCut": 500000
     }
 }
 

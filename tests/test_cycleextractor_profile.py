@@ -30,7 +30,7 @@ class ConfigTests(unittest.TestCase):
         validate_config(config)
         self.assertEqual(config["cycleextractor_overrides"],
                          {"rearr_cnc_require_invalid_mass": False, "rearr_cnc_min_amp_len": 5000, "min_bfb_walks": 2,
-                          "cycCut": 0.2})
+                          "bfb_linear_walk_weight": 0.0, "compCycContCut": 500000, "cycCut": 0.2})
 
     def test_invalid_values_rejected(self):
         for bad in ({"cycleextractor_overrides": {"no_such_param": 1}},

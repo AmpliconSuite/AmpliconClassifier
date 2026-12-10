@@ -164,8 +164,9 @@ class BFBEvidence:
                 and self.bfb_foldbacks >= ConfigVars.min_bfb_foldbacks)
 
     def proportions(self):
-        """(foldback share of break weight, distal share of break weight, BFB share of walk weight)"""
-        tot = float(self.foldback_weight + self.distal_weight + self.linear_weight)
+        """(foldback share of break weight, distal share of break weight, BFB share of walk weight). The break
+        weight includes linear_weight scaled by bfb_linear_walk_weight."""
+        tot = float(self.foldback_weight + self.distal_weight + ConfigVars.bfb_linear_walk_weight * self.linear_weight)
         return (self.foldback_weight / tot, self.distal_weight / tot,
                 self.bfb_walk_weight / (self.nonbfb_cycle_weight + self.bfb_walk_weight))
 

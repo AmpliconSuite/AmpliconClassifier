@@ -20,11 +20,13 @@
     "min_flow": 1.0,
     "min_fb_read_prop": 0.25,
     "fb_break_weight_prop": 0.3,
+    "bfb_linear_walk_weight": 1.0,
     "min_fb_break_weight": 1.5,
     "min_bfb_walks": 2,
     "min_bfb_foldbacks": 2,
     "fb_dist_cut": 50000,
     "max_foldback_edges_qc": 100,
+    "fb_artifact_min_amp_len": 50000,
     "max_nonbfb_break_weight": 0.5,
     "min_bfb_cycle_weight_ratio": 0.6,
     "min_bfb_feature_size": 5000,
@@ -47,6 +49,8 @@
     "cycleextractor_overrides": {
         "rearr_cnc_require_invalid_mass": false,
         "rearr_cnc_min_amp_len": 5000,
-        "min_bfb_walks": 1
+        "min_bfb_walks": 1,
+        "bfb_linear_walk_weight": 0.0,
+        "compCycContCut": 500000
     }
 }
