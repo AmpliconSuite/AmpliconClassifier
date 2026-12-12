@@ -48,6 +48,8 @@ class ConfigVars:
         min_bfb_foldbacks = 2
         # without any BFB walk, use foldback walks that have an interchromosomal step
         bfb_allow_interchrom_walks = False
+        # treat the two junctions of a simple (copy-neutral) inversion as distal SVs instead of foldbacks
+        bfb_skip_simple_inversions = False
         # Max distance (bp) between the two ends of a same-chromosome, same-orientation SV for it to count
         # as a foldback; a BFB foldback folds back on itself near the breakage point. Also reused in
         # classifyBFB as the minimum amplified size (tot_over_min_cn) for a native BFB call.
@@ -90,7 +92,8 @@ class ConfigVars:
         # values used instead of the above for amplicons whose cycles file comes from CycleExtractor
         cycleextractor_overrides = {"rearr_cnc_require_invalid_mass": False, "rearr_cnc_min_amp_len": 5000,
                                     "min_bfb_walks": 1, "bfb_linear_walk_weight": 0.0,
-                                    "bfb_allow_interchrom_walks": True, "compCycContCut": 500000}
+                                    "bfb_allow_interchrom_walks": True, "bfb_skip_simple_inversions": True,
+                                    "compCycContCut": 500000}
 
 
 @contextlib.contextmanager

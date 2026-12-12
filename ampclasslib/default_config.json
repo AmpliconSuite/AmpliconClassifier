@@ -25,6 +25,7 @@
     "min_bfb_walks": 2,
     "min_bfb_foldbacks": 2,
     "bfb_allow_interchrom_walks": false,
+    "bfb_skip_simple_inversions": false,
     "fb_dist_cut": 50000,
     "max_foldback_edges_qc": 100,
     "fb_artifact_min_amp_len": 50000,
@@ -53,6 +54,7 @@
         "min_bfb_walks": 1,
         "bfb_linear_walk_weight": 0.0,
         "bfb_allow_interchrom_walks": true,
+        "bfb_skip_simple_inversions": true,
         "compCycContCut": 500000
     }
 }

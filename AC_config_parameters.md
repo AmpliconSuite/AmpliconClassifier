@@ -191,6 +191,11 @@ BFB is a specific type of genomic amplification mechanism characterized by inver
 - **Description:** If an amplicon has no BFB path/cycle as defined under `min_bfb_walks`, use its paths/cycles that have both a foldback step and an interchromosomal step instead. They must pass the same gates, and are then treated as BFB rather than ecDNA. CycleExtractor amplicons use true: it can join a BFB and an interchromosomal junction into one walk that AA reports as separate paths.
 - **Usage:** `summarize_bfb_evidence()` in `ampclasslib/bfb_walk_evidence.py`.
 
+### `bfb_skip_simple_inversions`
+- **Default:** false
+- **Description:** Count the two junctions of a simple inversion as distal SVs instead of foldbacks. In a simple inversion the path/cycle crosses a run of segments once, reversed, between its two reference neighbors (`1+,2-,3+`), so nothing is folded back on itself. Inversions wider than `fb_dist_cut` are always counted as distal. At either junction, at most 10% of the inverted run may be copied twice and at most `tot_min_del` bp lost. CycleExtractor amplicons use true: with `min_bfb_walks` 1, one path through an inversion would be enough for BFB.
+- **Usage:** `simple_inversion_steps()` in `ampclasslib/bfb_walk_evidence.py`.
+
 ### `max_foldback_edges_qc`
 - **Default:** 100
 - **Description:** Maximum number of foldback discordant edges allowed before the amplicon is treated as a foldback-orientation QC artifact.
@@ -288,7 +293,7 @@ Some parameters can be overridden directly via command-line arguments:
 ## CycleExtractor Parameter Values
 
 ### `cycleextractor_overrides`
-- **Default:** `{"rearr_cnc_require_invalid_mass": false, "rearr_cnc_min_amp_len": 5000, "min_bfb_walks": 1, "bfb_linear_walk_weight": 0, "bfb_allow_interchrom_walks": true, "compCycContCut": 500000}`
+- **Default:** `{"rearr_cnc_require_invalid_mass": false, "rearr_cnc_min_amp_len": 5000, "min_bfb_walks": 1, "bfb_linear_walk_weight": 0, "bfb_allow_interchrom_walks": true, "bfb_skip_simple_inversions": true, "compCycContCut": 500000}`
 - **Description:** Parameter values used instead of the ones above for amplicons whose cycles file starts with CycleExtractor's `#CycleExtractor <version>` header. CycleExtractor walks end at copy-number steps rather than running to the amplicon ends, so rearranged walks carry less of the amplified mass, and one walk often crosses several foldbacks of a BFB structure. Amplicons from AmpliconArchitect (and CoRAL) keep the values above, so one run can mix both.
 - **Usage:** `process_amplicon()` detects the header and applies these values while that amplicon is classified (logged on its "Classification started" line). Any parameter in this file can be given; keys in a custom config replace the defaults one by one.
 

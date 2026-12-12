@@ -159,6 +159,36 @@ class WalkStepLabelTests(unittest.TestCase):
         self.assertEqual(self.labels(SPLIT_REF), [(SKIPPED, False)])
         self.assertEqual(set(self.labels(TANDEM_CYCLE, {("chr1", 1080000, "chr1", 1000000)})), {(ENCOMPASSED, False)})
 
+    def step_labels(self, walk, segs=SEGS):
+        return [label for label, _ in label_walk_steps(walk, segs, set())]
+
+    def test_simple_inversion_is_distal_when_enabled(self):
+        for walk in ([1, -2, 3], [-3, 2, -1]):
+            self.assertEqual(self.step_labels(walk), [FOLDBACK, FOLDBACK])
+            with config(bfb_skip_simple_inversions=True):
+                self.assertEqual(self.step_labels(walk), [DISTAL, DISTAL], walk)
+
+    def test_simple_inversion_of_contiguous_run(self):
+        with config(bfb_skip_simple_inversions=True):
+            self.assertEqual(self.step_labels([1, -3, -2, 4]), [DISTAL, REFERENCE, DISTAL])
+
+    def test_simple_inversion_across_the_ends_of_a_closed_walk(self):
+        with config(bfb_skip_simple_inversions=True):
+            for walk in ([1, -2, 3, 1], [-2, 3, 1, -2], [3, 1, -2, 3]):
+                self.assertNotIn(FOLDBACK, self.step_labels(walk), walk)
+
+    def test_returning_foldbacks_stay_foldbacks(self):
+        with config(bfb_skip_simple_inversions=True):
+            for walk in ([1, 2, -2, 2, 3], [1, 2, -2, -1], [2, -2, 3], [1, -2, 2]):
+                self.assertIn(FOLDBACK, self.step_labels(walk), walk)
+                self.assertNotIn(DISTAL, self.step_labels(walk), walk)
+
+    def test_inversion_with_large_flanking_deletion_stays_foldback(self):
+        segs = dict(SEGS)
+        segs[3] = ("chr1", 1050000, 1060000)   # 10 kbp lost between the inverted segment 2 and segment 3
+        with config(bfb_skip_simple_inversions=True):
+            self.assertEqual(self.step_labels([1, -2, 3], segs), [FOLDBACK, FOLDBACK])
+
     def test_everted_edge_keys(self):
         with TemporaryDirectory() as d:
             g = os.path.join(d, "g.txt")

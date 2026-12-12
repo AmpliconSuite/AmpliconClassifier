@@ -9,7 +9,8 @@ from dataclasses import dataclass, field
 from ampclasslib.ac_util import ConfigVars, get_diff, isCircular, min_max_cycle_posns
 
 FOLDBACK = "foldback"        # same chromosome, opposite orientation, ends < fb_dist_cut apart
-DISTAL = "distal"            # any other SV junction (incl. interchromosomal and wide inversions)
+DISTAL = "distal"            # any other SV junction (incl. interchromosomal, wide inversions and, with
+                             # bfb_skip_simple_inversions, simple ones)
 REFERENCE = "reference"      # reference-adjacent step, or a gap <= tot_min_del
 ENCOMPASSED = "encompassed"  # the walk's first and last positions are joined by an everted edge
 SKIPPED = "skipped"          # both segments < minCycleSize (for a foldback: both reference-contiguous runs)
@@ -104,6 +105,41 @@ def walk_encompasses_amplicon(walk, segSeqD, everted_keys):
     return (cb, pbr, ca, pal) in everted_keys
 
 
+def simple_inversion_steps(walk, segSeqD, steps):
+    """Indices of the foldback steps that are the two junctions of a simple inversion: the walk enters a run of
+    reference-contiguous segments from its far end, crosses it reversed and continues past it in the original
+    orientation (1+,2-,3+). Such a junction pair copies the run once, unlike a foldback that returns over the
+    sequence it came from. At most 10% of the run may be copied twice, and at most tot_min_del bp be lost, at
+    either junction."""
+    is_closed = len(walk) > 1 and walk[0] == walk[-1]
+    core = walk[:-1] if is_closed else walk
+    n = len(core)
+    junctions = [k for k in range(len(steps)) if not reference_contiguous(walk[k], walk[k + 1], segSeqD)]
+    pairs = list(zip(junctions[:-1], junctions[1:]))
+    if is_closed and len(junctions) > 1:
+        pairs.append((junctions[-1], junctions[0] + n))
+
+    found = set()
+    for i, j in pairs:
+        if steps[i][0] != FOLDBACK or steps[j % n][0] != FOLDBACK:
+            continue
+
+        run = [core[k % n] for k in range(i + 1, j + 1)]
+        before, after = core[i], core[(j + 1) % n]
+        if before < 0:  # view the walk in its other direction, so that the flanks are forward
+            before, run, after = -after, [-x for x in reversed(run)], -before
+        if not (before > 0 and after > 0 and all(x < 0 for x in run)):
+            continue
+
+        max_overlap = 0.1 * walk_size(run, segSeqD)
+        left_gap = segSeqD[-run[-1]][1] - segSeqD[before][2]
+        right_gap = segSeqD[after][1] - segSeqD[-run[0]][2]
+        if all(-max_overlap <= gap <= ConfigVars.tot_min_del for gap in (left_gap, right_gap)):
+            found.update((i, j % n))
+
+    return found
+
+
 def label_walk_steps(walk, segSeqD, everted_keys):
     """[(label, interchromosomal)] for each step of a normalized walk."""
     steps = []
@@ -144,6 +180,10 @@ def label_walk_steps(walk, segSeqD, everted_keys):
             label = REFERENCE
 
         steps.append((label, not same_chrom and a != 0 and b != 0))
+
+    if ConfigVars.bfb_skip_simple_inversions:
+        for k in simple_inversion_steps(walk, segSeqD, steps):
+            steps[k] = (DISTAL, False)
 
     return steps
 
