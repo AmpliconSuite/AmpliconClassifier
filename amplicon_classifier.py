@@ -633,12 +633,14 @@ def classifyConnections(cycleSet1, cycleSet2, clfs):
 
 
 # categories = ["No amp/Invalid", "Linear", "Trivial cycle", "Complex-non-cyclic", "Complex-cyclic"]
-def classifyAmpliconProfile(amp_profile, rearr_e, totalCompCyclicCont, totCyclicCont, tot_over_min_cn, has_hybrid, force=False):
+def classifyAmpliconProfile(amp_profile, rearr_e, totalCompCyclicCont, totCyclicCont, tot_over_min_cn, has_hybrid, force=False,
+                            highCNCompCyclicCont=0):
     if amp_profile["Virus"] == 1:
         return "Virus"
 
     cycSig = amp_profile["Trivial cycle"] + amp_profile["Complex-cyclic"]
-    if ((cycSig > ConfigVars.cycCut or totalCompCyclicCont > ConfigVars.compCycContCut) and
+    if ((cycSig > ConfigVars.cycCut or totalCompCyclicCont > ConfigVars.compCycContCut or
+            highCNCompCyclicCont > ConfigVars.compCycHighCNContCut) and
             totCyclicCont > ConfigVars.anyCycContcut and tot_over_min_cn > ConfigVars.ampLenOverMinCN):
         return "Cyclic"
 
@@ -657,7 +659,10 @@ def classifyAmpliconProfile(amp_profile, rearr_e, totalCompCyclicCont, totCyclic
             return "No amp/Invalid"
 
         elif amp_profile["No amp/Invalid"] > 0:
-            if amp_profile["Linear"] / float(amp_profile["No amp/Invalid"]) > 0.25:
+            amp_mass = amp_profile["Linear"]
+            if ConfigVars.nofscna_count_cnc:
+                amp_mass += amp_profile["Complex-non-cyclic"]
+            if amp_mass / float(amp_profile["No amp/Invalid"]) > 0.25:
                 return rearranged_linear_class(rearr_e, tot_over_min_cn)
 
         if force:
@@ -1875,6 +1880,7 @@ def get_raw_cycle_props(cycleList, cycleCNs, segSeqD, maxCN, rearr_e, tot_over_m
     cycleWeights = []
     rearrCycleInds = set()
     totalCompCyclicCont = 0
+    highCNCompCyclicCont = 0
     totCyclicCont = 0
     AMP_dvaluesDict = {x: 0.0 for x in categories}
     invalidInds = []
@@ -1904,6 +1910,8 @@ def get_raw_cycle_props(cycleList, cycleCNs, segSeqD, maxCN, rearr_e, tot_over_m
                         rearrCycleInds.add(ind)
                         if circCyc:
                             totalCompCyclicCont += get_size(cycle, segSeqD)
+                            if 0 < ConfigVars.compCycHighCN <= cycleCNs[ind]:
+                                highCNCompCyclicCont += get_size(cycle, segSeqD)
 
                     if circCyc:
                         totCyclicCont += get_size(cycle, segSeqD)
@@ -1919,7 +1927,8 @@ def get_raw_cycle_props(cycleList, cycleCNs, segSeqD, maxCN, rearr_e, tot_over_m
 
     # anything stored in AMP_dvaluesDict prior to running classify will get used in classification
     # make sure you're not putting in other properties before here.
-    ampClass = classifyAmpliconProfile(AMP_dvaluesDict, rearr_e, totalCompCyclicCont, totCyclicCont, tot_over_min_cn, has_hybrid)
+    ampClass = classifyAmpliconProfile(AMP_dvaluesDict, rearr_e, totalCompCyclicCont, totCyclicCont, tot_over_min_cn, has_hybrid,
+                                       highCNCompCyclicCont=highCNCompCyclicCont)
 
     return totalCompCyclicCont, totCyclicCont, ampClass, totalWeight, AMP_dvaluesDict, invalidInds, cycleTypes, cycleWeights, rearrCycleInds
 

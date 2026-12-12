@@ -15,7 +15,11 @@ lookup = str.maketrans("ACGTRYKM", "TGCAYRMK")
 class ConfigVars:
         tot_min_del = 5000
         minCycleSize = 5000
-        compCycContCut = 50000
+        compCycContCut = 500000
+        # complex circular cycles with CN >= compCycHighCN also make an amplicon Cyclic when their total length
+        # exceeds compCycHighCNContCut (0 turns this off)
+        compCycHighCN = 2.5
+        compCycHighCNContCut = 50000
         anyCycContcut = 10000
         ampLenOverMinCN = 5000
         cycCut = 0.12
@@ -27,6 +31,9 @@ class ConfigVars:
         rearr_cnc_min_edges = 5
         rearr_cnc_require_invalid_mass = True
         rearr_cnc_min_amp_len = 0
+        # count Complex-non-cyclic mass with Linear against No amp/Invalid mass when deciding whether a profile
+        # with No amp/Invalid mass is a focal amplification
+        nofscna_count_cnc = True
         min_amp_cn = 4.5
         sig_amp = 7
         high_amp = 12
@@ -37,7 +44,7 @@ class ConfigVars:
         lc_cycle_max_breakend_fraction = 0.10
         # bfb-related items
         min_fb_read_prop = 0.25
-        fb_break_weight_prop = 0.3
+        fb_break_weight_prop = 0.25
         # multiplier on the CN of open paths > 100 kbp without SV steps (linear_weight), which dilutes
         # fb_break_weight_prop; 0 leaves them out
         bfb_linear_walk_weight = 1.0
@@ -49,7 +56,7 @@ class ConfigVars:
         # without any BFB walk, use foldback walks that have an interchromosomal step
         bfb_allow_interchrom_walks = False
         # treat the two junctions of a simple (copy-neutral) inversion as distal SVs instead of foldbacks
-        bfb_skip_simple_inversions = False
+        bfb_skip_simple_inversions = True
         # Max distance (bp) between the two ends of a same-chromosome, same-orientation SV for it to count
         # as a foldback; a BFB foldback folds back on itself near the breakage point. Also reused in
         # classifyBFB as the minimum amplified size (tot_over_min_cn) for a native BFB call.
@@ -93,7 +100,8 @@ class ConfigVars:
         cycleextractor_overrides = {"rearr_cnc_require_invalid_mass": False, "rearr_cnc_min_amp_len": 5000,
                                     "min_bfb_walks": 1, "bfb_linear_walk_weight": 0.0,
                                     "bfb_allow_interchrom_walks": True, "bfb_skip_simple_inversions": True,
-                                    "compCycContCut": 500000}
+                                    "compCycContCut": 500000, "compCycHighCN": 0,
+                                    "fb_break_weight_prop": 0.3, "nofscna_count_cnc": False}
 
 
 @contextlib.contextmanager

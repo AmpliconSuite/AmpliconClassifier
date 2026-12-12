@@ -1,7 +1,9 @@
 {
     "tot_min_del": 5000,
     "minCycleSize": 5000,
-    "compCycContCut": 50000,
+    "compCycContCut": 500000,
+    "compCycHighCN": 2.5,
+    "compCycHighCNContCut": 50000,
     "anyCycContcut": 10000,
     "ampLenOverMinCN": 5000,
     "cycCut": 0.12,
@@ -9,6 +11,7 @@
     "rearr_cnc_min_edges": 5,
     "rearr_cnc_require_invalid_mass": true,
     "rearr_cnc_min_amp_len": 0,
+    "nofscna_count_cnc": true,
     "min_amp_cn": 4.5,
     "sig_amp": 7,
     "high_amp": 12,
@@ -19,13 +22,13 @@
     "lc_cycle_max_breakend_fraction": 0.1,
     "min_flow": 1.0,
     "min_fb_read_prop": 0.25,
-    "fb_break_weight_prop": 0.3,
+    "fb_break_weight_prop": 0.25,
     "bfb_linear_walk_weight": 1.0,
     "min_fb_break_weight": 1.5,
     "min_bfb_walks": 2,
     "min_bfb_foldbacks": 2,
     "bfb_allow_interchrom_walks": false,
-    "bfb_skip_simple_inversions": false,
+    "bfb_skip_simple_inversions": true,
     "fb_dist_cut": 50000,
     "max_foldback_edges_qc": 100,
     "fb_artifact_min_amp_len": 50000,
@@ -55,6 +58,9 @@
         "bfb_linear_walk_weight": 0.0,
         "bfb_allow_interchrom_walks": true,
         "bfb_skip_simple_inversions": true,
-        "compCycContCut": 500000
+        "compCycContCut": 500000,
+        "compCycHighCN": 0,
+        "fb_break_weight_prop": 0.3,
+        "nofscna_count_cnc": false
     }
 }

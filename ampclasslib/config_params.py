@@ -15,7 +15,9 @@ except ImportError:
 DEFAULT_CONFIG = {
     "tot_min_del": 5000,      # non-trivial deletion size
     "minCycleSize": 5000,     # minimum size of AA cycle to consider as valid
-    "compCycContCut": 50000,  # minimum total complex cycle size for classifying complex cycles
+    "compCycContCut": 500000,  # minimum total complex cycle size for classifying complex cycles
+    "compCycHighCN": 2.5,     # CN at which complex circular cycles count toward compCycHighCNContCut (0 = off)
+    "compCycHighCNContCut": 50000,  # minimum total size of those cycles for classifying complex cycles
     "anyCycContcut": 10000,   # minimum total complex path/cycle size for complex amplicon
     "ampLenOverMinCN": 5000,  # amount of amplicon over minimum CN to trigger focal amp call
     "cycCut": 0.12,           # minimum proportion cycle weight in cyclic path for ecDNA
@@ -23,6 +25,7 @@ DEFAULT_CONFIG = {
     "rearr_cnc_min_edges": 5,     # rearrangement edges that make an otherwise Linear amplicon Complex-non-cyclic
     "rearr_cnc_require_invalid_mass": True,  # apply that rule only to profiles with No amp/Invalid mass
     "rearr_cnc_min_amp_len": 0,   # minimum bp amplified over min_amp_cn for that rule
+    "nofscna_count_cnc": True,    # count Complex-non-cyclic with Linear mass against No amp/Invalid mass
     "min_amp_cn": 4.5,        # minimum CN for focal amp
     "sig_amp": 7,             # minimum CN for significantly amplified focal amp
     "high_amp": 12,           # minimum CN for high CN focal amp
@@ -35,13 +38,13 @@ DEFAULT_CONFIG = {
 
     # bfb-related items
     "min_fb_read_prop": 0.25,          # min proportion of SV reads in foldbacks to call BFB
-    "fb_break_weight_prop": 0.3,       # min proportion of utilized path/cycle SVs supporting BFB foldbacks (weighted by flow)
+    "fb_break_weight_prop": 0.25,      # min proportion of utilized path/cycle SVs supporting BFB foldbacks (weighted by flow)
     "bfb_linear_walk_weight": 1.0,     # weight of long SV-free open paths in the denominator of that proportion
     "min_fb_break_weight": 1.5,        # native BFB: min foldback steps in paths/cycles, weighted by path/cycle CN
     "min_bfb_walks": 2,                # native BFB: min paths/cycles with a foldback (and no interchromosomal step)
     "min_bfb_foldbacks": 2,            # native BFB: min foldback steps in those paths/cycles
     "bfb_allow_interchrom_walks": False,  # native BFB: without such paths/cycles, use those with an interchromosomal step
-    "bfb_skip_simple_inversions": False,  # native BFB: do not count the two junctions of a simple inversion as foldbacks
+    "bfb_skip_simple_inversions": True,   # native BFB: do not count the two junctions of a simple inversion as foldbacks
     "fb_dist_cut": 50000,              # max distance between ends for inversion to be foldback (BFBArchitect is fixed at 50000; keep matched)
     "max_foldback_edges_qc": 100,      # max foldback edge count before treating the amplicon as a QC artifact
     "fb_artifact_min_amp_len": 50000,  # bp over min_amp_cn needed to keep a Linear/CNC call when foldbacks are judged artifactual
@@ -79,11 +82,14 @@ DEFAULT_CONFIG = {
         "bfb_linear_walk_weight": 0.0,
         "bfb_allow_interchrom_walks": True,
         "bfb_skip_simple_inversions": True,
-        "compCycContCut": 500000
+        "compCycContCut": 500000,
+        "compCycHighCN": 0,
+        "fb_break_weight_prop": 0.3,
+        "nofscna_count_cnc": False
     }
 }
 
-BOOLEAN_PARAMS = {"rearr_cnc_require_invalid_mass", "bfb_allow_interchrom_walks", "bfb_skip_simple_inversions"}
+BOOLEAN_PARAMS = {"nofscna_count_cnc", "rearr_cnc_require_invalid_mass", "bfb_allow_interchrom_walks", "bfb_skip_simple_inversions"}
 OVERRIDE_PARAMS = ("cycleextractor_overrides",)
 
 

@@ -164,7 +164,8 @@ class WalkStepLabelTests(unittest.TestCase):
 
     def test_simple_inversion_is_distal_when_enabled(self):
         for walk in ([1, -2, 3], [-3, 2, -1]):
-            self.assertEqual(self.step_labels(walk), [FOLDBACK, FOLDBACK])
+            with config(bfb_skip_simple_inversions=False):
+                self.assertEqual(self.step_labels(walk), [FOLDBACK, FOLDBACK])
             with config(bfb_skip_simple_inversions=True):
                 self.assertEqual(self.step_labels(walk), [DISTAL, DISTAL], walk)
 

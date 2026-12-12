@@ -27,8 +27,8 @@ def profile(**mass):
     return p
 
 
-def classify(p, rearr_e=0, comp_cyc=0, cyc=0, over_min_cn=1000000, hybrid=False):
-    return classifyAmpliconProfile(p, rearr_e, comp_cyc, cyc, over_min_cn, hybrid)
+def classify(p, rearr_e=0, comp_cyc=0, cyc=0, over_min_cn=1000000, hybrid=False, high_cn_comp_cyc=0):
+    return classifyAmpliconProfile(p, rearr_e, comp_cyc, cyc, over_min_cn, hybrid, highCNCompCyclicCont=high_cn_comp_cyc)
 
 
 class AmpliconProfileClassTests(unittest.TestCase):
@@ -46,6 +46,24 @@ class AmpliconProfileClassTests(unittest.TestCase):
         self.assertEqual(classify(profile(invalid=0.2, linear=0.8), rearr_e=4), "Linear")
         # too little Linear relative to Invalid: falls through to the largest category
         self.assertEqual(classify(profile(invalid=0.9, linear=0.1), rearr_e=5), "No amp/Invalid")
+
+    def test_complex_cyclic_length_cutoffs(self):
+        p = profile(cc=0.05, cnc=0.95)
+        with config(compCycContCut=500000, compCycHighCNContCut=50000):
+            self.assertNotEqual(classify(p, comp_cyc=400000, cyc=400000), "Cyclic")
+            self.assertEqual(classify(p, comp_cyc=600000, cyc=600000), "Cyclic")
+            self.assertEqual(classify(p, comp_cyc=400000, cyc=400000, high_cn_comp_cyc=60000), "Cyclic")
+            self.assertNotEqual(classify(p, comp_cyc=400000, cyc=400000, high_cn_comp_cyc=40000), "Cyclic")
+
+    def test_nofscna_count_cnc(self):
+        p = profile(invalid=0.7, cnc=0.25, linear=0.05)
+        with config(nofscna_count_cnc=True):
+            self.assertEqual(classify(p, rearr_e=5), "Complex-non-cyclic")
+            self.assertEqual(classify(p, rearr_e=2), "Linear")
+        with config(nofscna_count_cnc=False):
+            self.assertEqual(classify(p, rearr_e=5), "No amp/Invalid")
+        with config(nofscna_count_cnc=True):
+            self.assertEqual(classify(profile(invalid=0.9, cnc=0.1), rearr_e=5), "No amp/Invalid")
 
     def test_no_invalid_mass_uses_largest_category(self):
         self.assertEqual(classify(profile(linear=0.9, cnc=0.1), rearr_e=9), "Linear")
