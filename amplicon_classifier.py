@@ -1062,6 +1062,9 @@ def run_bfbarchitect_reconstruct(graphf, whole_graph, reverse_polarity=False, re
     if reverse_polarity:
         _add_bfbarchitect_kwarg_if_supported(kwargs, sig_params, "reverse_polarity", True)
 
+    # BFBArchitect 1.0.3 turned deletion correction off by default; AC's BFB calls were tuned with it on.
+    _add_bfbarchitect_kwarg_if_supported(kwargs, sig_params, "deletion", bool(ConfigVars.bfbarchitect_deletion))
+
     def _round_scores(results):
         for res in results or []:
             raw = res.get("scores")

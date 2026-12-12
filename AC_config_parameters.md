@@ -252,6 +252,11 @@ BFB is a specific type of genomic amplification mechanism characterized by inver
 - **Description:** Optional Gurobi-only early-stop threshold for BFBArchitect. When the root LP relaxation bound exceeds this value, BFBArchitect returns no reconstruction for that region.
 - **Usage:** Passed to BFBArchitect's `reconstruct_bfb_from_graph()` as `min_lp_bound`. This is ignored by non-Gurobi solvers and by older BFBArchitect versions that do not expose the parameter.
 
+### `bfbarchitect_deletion`
+- **Default:** true
+- **Description:** Turns on BFBArchitect's deletion correction. In graph mode, BFBArchitect adds the CN of a same-chromosome deletion edge back to the sequence segments the deletion skips, before it finds candidate regions and builds the BFB copy-number vector.
+- **Usage:** Passed to BFBArchitect's `reconstruct_bfb_from_graph()` as `deletion`. BFBArchitect 1.0.3 turned this off by default; AmpliconClassifier keeps it on because its BFB calls were tuned with it on. In a test of 200 amplicons called BFB+ with BFBArchitect 1.0.2, 1.0.3 kept 197 with it on and 192 with it off.
+
 ### `bfbarchitect_whole_graph_max_sequence_edges`
 - **Default:** 250
 - **Description:** Maximum AA graph sequence-edge count allowed for BFBArchitect whole-graph fallback when foldback signal is weak.

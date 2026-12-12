@@ -54,6 +54,7 @@ DEFAULT_CONFIG = {
     "bfbarchitect_max_score": 2.8,     # maximum BFBArchitect score considered passing
     "bfbarchitect_cycle_overlap_threshold": 0.95,  # min cycle overlap with BFBArchitect intervals to mark BFB
     "bfbarchitect_min_lp_bound": 25,  # stop Gurobi early when the root LP relaxation bound exceeds this value
+    "bfbarchitect_deletion": True,  # BFBArchitect deletion correction (its default before 1.0.3)
     "bfbarchitect_max_region_segments": 50,              # max segments in a BFB candidate region before skipping it
     "bfbarchitect_whole_graph_max_sequence_edges": 150,  # skip whole-graph fallback above this graph size if foldback signal is weak
     "bfbarchitect_whole_graph_max_discordant_edges": 50,  # skip whole-graph fallback above this SV count if foldback signal is weak
@@ -96,7 +97,8 @@ DEFAULT_CONFIG = {
     }
 }
 
-BOOLEAN_PARAMS = {"nofscna_count_cnc", "rearr_cnc_require_invalid_mass", "bfb_allow_interchrom_walks", "bfb_skip_simple_inversions"}
+BOOLEAN_PARAMS = {"nofscna_count_cnc", "rearr_cnc_require_invalid_mass", "bfb_allow_interchrom_walks", "bfb_skip_simple_inversions",
+                  "bfbarchitect_deletion"}
 OVERRIDE_PARAMS = ("cycleextractor_overrides",)
 
 

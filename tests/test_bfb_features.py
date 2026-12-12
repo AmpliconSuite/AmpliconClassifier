@@ -409,7 +409,7 @@ class BFBFeatureTests(unittest.TestCase):
         self.assertEqual(calls, [True])
         self.assertIn("min_lp_bound", logs.output[0])
 
-    def test_run_bfbarchitect_reconstruct_passes_solver(self):
+    def test_run_bfbarchitect_reconstruct_passes_solver_and_deletion(self):
         calls = []
 
         def fake_reconstruct(_graphf, **kwargs):
@@ -420,13 +420,16 @@ class BFBFeatureTests(unittest.TestCase):
         old_args = getattr(ac, "args", None)
         old_reconstruct = ac.BFBARCHITECT_RECONSTRUCT
         old_centromeres = ac.BFBARCHITECT_CENTROMERES
+        old_deletion = ac.ConfigVars.bfbarchitect_deletion
         try:
             ac.BFBARCHITECT_RECONSTRUCT = fake_reconstruct
             ac.BFBARCHITECT_CENTROMERES = {"chr1": 100000000}
-            for solver, expected_solver in (("auto", None), ("mosek", "mosek")):
+            for solver, deletion, expected_solver in (("auto", True, None), ("mosek", False, "mosek")):
                 ac.args = SimpleNamespace(bfb_threads=1, bfb_solver=solver)
+                ac.ConfigVars.bfbarchitect_deletion = deletion
                 ac.run_bfbarchitect_reconstruct("graph.txt", whole_graph=False)
                 self.assertEqual(calls[-1]["solver"], expected_solver)
+                self.assertIs(calls[-1]["deletion"], deletion)
         finally:
             if had_args:
                 ac.args = old_args
@@ -434,6 +437,7 @@ class BFBFeatureTests(unittest.TestCase):
                 del ac.args
             ac.BFBARCHITECT_RECONSTRUCT = old_reconstruct
             ac.BFBARCHITECT_CENTROMERES = old_centromeres
+            ac.ConfigVars.bfbarchitect_deletion = old_deletion
 
     def test_bfbarchitect_region_is_restricted_to_amplified_graph_segments(self):
         graph_cns = defaultdict(IntervalTree)
