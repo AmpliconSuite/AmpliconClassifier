@@ -1034,7 +1034,7 @@ def run_bfbarchitect_visualize(cycles_file, graph_file, output_prefix):
 def run_bfbarchitect_reconstruct(graphf, whole_graph, reverse_polarity=False, region=None):
     kwargs = {
         "centromere_dict": BFBARCHITECT_CENTROMERES,
-        "solver": None,
+        "solver": None if getattr(args, "bfb_solver", "auto") == "auto" else args.bfb_solver,
         "multiple": False,
         "whole_graph": whole_graph,
         "threads": args.bfb_threads,
@@ -2431,6 +2431,9 @@ if __name__ == "__main__":
     parser.add_argument("--no_bfbarchitect", help="Disable BFBArchitect integration. By default, AmpliconClassifier "
                         "uses BFBArchitect when it is installed and available.", action='store_true')
     parser.add_argument("--bfb_threads", help="Number of threads for BFBArchitect ILP solver.", type=int, default=1)
+    parser.add_argument("--bfb_solver", help="ILP solver for BFBArchitect. 'auto' (default) lets BFBArchitect pick "
+                        "Gurobi if a license can be checked out, otherwise MOSEK, otherwise CBC.",
+                        choices=["auto", "gurobi", "mosek", "cbc"], default="auto")
     parser.add_argument("--jobs", help="Number of amplicons to classify in parallel.", type=int, default=1)
     parser.add_argument("-v", "--version", action='version', version=__ampliconclassifier_version__)
     parser.set_defaults(make_results_table=True)
@@ -2600,8 +2603,8 @@ if __name__ == "__main__":
             BFBARCHITECT_CENTROMERES = load_bfbarchitect_centromeres(AA_DATA_REPO_BASE, args.ref)
             if BFBARCHITECT_CENTROMERES:
                 args.bfbarchitect = True
-                logger.info("BFBArchitect {} integration enabled.".format(
-                    get_bfbarchitect_version(bfbarchitect)
+                logger.info("BFBArchitect {} integration enabled (solver: {}).".format(
+                    get_bfbarchitect_version(bfbarchitect), args.bfb_solver
                 ))
             else:
                 logger.warning("BFBArchitect is installed but centromeres could not be loaded. Skipping BFBArchitect.")

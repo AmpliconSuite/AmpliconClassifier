@@ -409,6 +409,32 @@ class BFBFeatureTests(unittest.TestCase):
         self.assertEqual(calls, [True])
         self.assertIn("min_lp_bound", logs.output[0])
 
+    def test_run_bfbarchitect_reconstruct_passes_solver(self):
+        calls = []
+
+        def fake_reconstruct(_graphf, **kwargs):
+            calls.append(kwargs)
+            return []
+
+        had_args = hasattr(ac, "args")
+        old_args = getattr(ac, "args", None)
+        old_reconstruct = ac.BFBARCHITECT_RECONSTRUCT
+        old_centromeres = ac.BFBARCHITECT_CENTROMERES
+        try:
+            ac.BFBARCHITECT_RECONSTRUCT = fake_reconstruct
+            ac.BFBARCHITECT_CENTROMERES = {"chr1": 100000000}
+            for solver, expected_solver in (("auto", None), ("mosek", "mosek")):
+                ac.args = SimpleNamespace(bfb_threads=1, bfb_solver=solver)
+                ac.run_bfbarchitect_reconstruct("graph.txt", whole_graph=False)
+                self.assertEqual(calls[-1]["solver"], expected_solver)
+        finally:
+            if had_args:
+                ac.args = old_args
+            else:
+                del ac.args
+            ac.BFBARCHITECT_RECONSTRUCT = old_reconstruct
+            ac.BFBARCHITECT_CENTROMERES = old_centromeres
+
     def test_bfbarchitect_region_is_restricted_to_amplified_graph_segments(self):
         graph_cns = defaultdict(IntervalTree)
         graph_cns["chr1"].addi(100, 200, 6.0)
