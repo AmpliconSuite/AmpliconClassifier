@@ -12,6 +12,7 @@ This document describes all configuration parameters available in AmpliconClassi
 - [Decomposition Parameters](#decomposition-parameters)
 - [Low-Complexity Filtering Parameters](#low-complexity-filtering-parameters)
 - [BFB (Breakage-Fusion-Bridge) Parameters](#bfb-breakage-fusion-bridge-parameters)
+- [Known False Amplicon Filter Parameters](#known-false-amplicon-filter-parameters)
 
 ---
 
@@ -211,6 +212,37 @@ BFB is a specific type of genomic amplification mechanism characterized by inver
 - **Default:** 250000
 - **Description:** Minimum sequence-edge span on one chromosome for that chromosome to count toward the multichromosomal whole-graph skip.
 - **Usage:** Used with `bfbarchitect_whole_graph_max_large_chrom_count`; sequence-edge spans are summed per chromosome from the AA graph.
+
+---
+
+## Known False Amplicon Filter Parameters
+
+These control how features are matched to AC's list of known false amplicons (`ampclasslib/resources/known_false_events_<ref>.tsv`) and, for events that have one, to their footprint (`known_false_footprints_<ref>.tsv`). A matching feature is removed from AC's outputs, and the removal is logged with the event ID. Turn the filter off with `--no_known_false_filter`.
+
+### `known_false_min_score`
+- **Default:** 0.855
+- **Description:** Minimum AC feature similarity score (the `--filter_similar` score: 0.25 × shared-DNA share + 0.75 × shared-SV share, averaged over both directions, SV ends within 250 bp) between a feature and a stored event row, used when either the feature or the row has an SV.
+- **Usage:** A feature matching any one stored row at or above this score matches that row's event.
+
+### `known_false_min_jaccard`
+- **Default:** 0.90
+- **Description:** Minimum Jaccard index of genomic segments between a feature and a stored event row, used when the feature has no SV larger than `known_false_max_ignored_sv_size`. Applies to any feature class, and to rows with or without SVs.
+- **Usage:** Features without SVs score at most 0.25 against any row, so they are matched by segment overlap instead of the similarity score. A feature with its own larger SV must pass `known_false_min_score` instead, however closely its segments match. The cutoff matches the spread of ends among stored rows of the same no-SV event (pairwise Jaccard mostly 0.90–0.99 for GRCh37 events), since unrelated people carrying one germline event rarely share its exact ends.
+
+### `known_false_max_ignored_sv_size`
+- **Default:** 1000 (bp)
+- **Description:** Feature SVs with both ends on one chromosome and a span up to this size, in any orientation, do not count as SVs when deciding whether the `known_false_min_jaccard` test applies, and are ignored by the footprint test. They still count in the similarity score.
+- **Usage:** Keeps a small extra SV, such as a tiny foldback-shaped edge, from spoiling an otherwise exact match. Note that AC's similarity parsing already drops same-chromosome SVs under 2,500 bp whose two ends have opposite orientations (small deletion- or duplication-like edges), so in practice this rule acts on small inversion-like (`++`/`--`) edges.
+
+### `known_false_min_copy_share`
+- **Default:** 0.65
+- **Description:** Footprint test: minimum share of a feature's copies that must lie in an event's footprint. Copies are counted above CN 4.5, as bp × (CN − 4.5) summed over the feature's segments. Applies to events with a footprint in `ampclasslib/resources/known_false_footprints_<ref>.tsv`.
+- **Usage:** Set on the GRCh37 discovery cohort (Kim et al.) against reviewed features. Every feature reviewed as not false had a share of 0.615 or less, or carried its own SV at CN 4.5 or more. At 0.65 the filter caught 117 of 121 features reviewed as false, whose shares started at 0.676. Checked without refitting on the GRCh38 Tongwu cohort: 153 of 155 features reviewed as false flagged and 0 of 4 not false; any cutoff from 0.60 to 0.80 gives about the same result. Lower values flag real amplifications that reach into a footprint; higher values miss germline events with extra pieces of their own.
+
+### `known_false_private_sv_max_cn`
+- **Default:** 4.5
+- **Description:** Footprint test: every feature SV larger than `known_false_max_ignored_sv_size` that is not in the event's junction set must have CN below this value.
+- **Usage:** A germline event's own recurring junctions are allowed at any CN. Other SVs are tolerated only at low CN, such as stray low-support edges. A real amplification forming on a germline event carries its own junctions at high CN; this keeps it unflagged even when its DNA lies in the footprint. The default equals `min_amp_cn`: an SV at that CN is amplified by AC's definition. On GRCh37 no reviewed feature has a private SV between CN 4.5 and 5.0; on GRCh38 two (CN 4.64 and 4.69) are kept that 5.0 would flag.
 
 ---
 
