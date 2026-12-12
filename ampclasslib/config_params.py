@@ -15,11 +15,17 @@ except ImportError:
 DEFAULT_CONFIG = {
     "tot_min_del": 5000,      # non-trivial deletion size
     "minCycleSize": 5000,     # minimum size of AA cycle to consider as valid
-    "compCycContCut": 50000,  # minimum total complex cycle size for classifying complex cycles
+    "compCycContCut": 500000,  # minimum total complex cycle size for classifying complex cycles
+    "compCycHighCN": 2.5,     # CN at which complex circular cycles count toward compCycHighCNContCut (0 = off)
+    "compCycHighCNContCut": 50000,  # minimum total size of those cycles for classifying complex cycles
     "anyCycContcut": 10000,   # minimum total complex path/cycle size for complex amplicon
     "ampLenOverMinCN": 5000,  # amount of amplicon over minimum CN to trigger focal amp call
     "cycCut": 0.12,           # minimum proportion cycle weight in cyclic path for ecDNA
     "compCut": 0.3,           # minimum proportion cycle weight in complex cyclic path for complex ecDNA
+    "rearr_cnc_min_edges": 5,     # rearrangement edges that make an otherwise Linear amplicon Complex-non-cyclic
+    "rearr_cnc_require_invalid_mass": True,  # apply that rule only to profiles with No amp/Invalid mass
+    "rearr_cnc_min_amp_len": 0,   # minimum bp amplified over min_amp_cn for that rule
+    "nofscna_count_cnc": True,    # count Complex-non-cyclic with Linear mass against No amp/Invalid mass
     "min_amp_cn": 4.5,        # minimum CN for focal amp
     "sig_amp": 7,             # minimum CN for significantly amplified focal amp
     "high_amp": 12,           # minimum CN for high CN focal amp
@@ -32,9 +38,16 @@ DEFAULT_CONFIG = {
 
     # bfb-related items
     "min_fb_read_prop": 0.25,          # min proportion of SV reads in foldbacks to call BFB
-    "fb_break_weight_prop": 0.3,       # min proportion of utilized path/cycle SVs supporting BFB foldbacks (weighted by flow)
+    "fb_break_weight_prop": 0.25,      # min proportion of utilized path/cycle SVs supporting BFB foldbacks (weighted by flow)
+    "bfb_linear_walk_weight": 1.0,     # weight of long SV-free open paths in the denominator of that proportion
+    "min_fb_break_weight": 1.5,        # native BFB: min foldback steps in paths/cycles, weighted by path/cycle CN
+    "min_bfb_walks": 2,                # native BFB: min paths/cycles with a foldback (and no interchromosomal step)
+    "min_bfb_foldbacks": 2,            # native BFB: min foldback steps in those paths/cycles
+    "bfb_allow_interchrom_walks": False,  # native BFB: without such paths/cycles, use those with an interchromosomal step
+    "bfb_skip_simple_inversions": True,   # native BFB: do not count the two junctions of a simple inversion as foldbacks
     "fb_dist_cut": 50000,              # max distance between ends for inversion to be foldback (BFBArchitect is fixed at 50000; keep matched)
     "max_foldback_edges_qc": 100,      # max foldback edge count before treating the amplicon as a QC artifact
+    "fb_artifact_min_amp_len": 50000,  # bp over min_amp_cn needed to keep a Linear/CNC call when foldbacks are judged artifactual
     "max_nonbfb_break_weight": 0.5,    # max proportion of utilized path/cycle SVs supporting non-foldback connections
     "min_bfb_cycle_weight_ratio": 0.6,  # minimum flow*length weighted proportion of BFB-like paths/cycles for BFB
     "min_bfb_feature_size": 5000,      # minimum BFB feature size (bp) after CN trimming; smaller features are dropped
@@ -64,8 +77,27 @@ DEFAULT_CONFIG = {
     "known_false_min_jaccard": 0.90,          # min segment Jaccard index to a stored event row for a feature with no SV > 1 kb
     "known_false_max_ignored_sv_size": 1000,  # feature SVs up to this span (bp) do not count as SVs for the Jaccard test
     "known_false_min_copy_share": 0.65,       # footprint test: min share of the feature's copies above CN 4.5 inside the event footprint
-    "known_false_private_sv_max_cn": 4.5      # footprint test: SVs > 1 kb outside the event's junction set must have CN below this
+    "known_false_private_sv_max_cn": 4.5,     # footprint test: SVs > 1 kb outside the event's junction set must have CN below this
+
+    # Values used instead of the above for amplicons whose cycles file has the '#CycleExtractor' header.
+    # CycleExtractor walks end at copy-number steps and often hold several foldbacks, so AA-tuned rules undercount
+    # rearranged and BFB structure. Keys given in a custom config replace these defaults one by one.
+    "cycleextractor_overrides": {
+        "rearr_cnc_require_invalid_mass": False,
+        "rearr_cnc_min_amp_len": 5000,
+        "min_bfb_walks": 1,
+        "bfb_linear_walk_weight": 0.0,
+        "bfb_allow_interchrom_walks": True,
+        "bfb_skip_simple_inversions": True,
+        "compCycContCut": 500000,
+        "compCycHighCN": 0,
+        "fb_break_weight_prop": 0.3,
+        "nofscna_count_cnc": False
+    }
 }
+
+BOOLEAN_PARAMS = {"nofscna_count_cnc", "rearr_cnc_require_invalid_mass", "bfb_allow_interchrom_walks", "bfb_skip_simple_inversions"}
+OVERRIDE_PARAMS = ("cycleextractor_overrides",)
 
 
 def get_default_config_path():
@@ -113,6 +145,16 @@ def create_default_config_file():
     return config_path
 
 
+def _validate_value(param, value, name):
+    if param in BOOLEAN_PARAMS:
+        if not isinstance(value, bool):
+            raise ValueError("{} must be true or false".format(name))
+    elif isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError("{} must be a number".format(name))
+    elif value < 0:
+        raise ValueError("{} must be non-negative".format(name))
+
+
 def validate_config(config):
     """
     Ensure config has all required keys and validate values.
@@ -126,13 +168,23 @@ def validate_config(config):
     # Ensure all required keys exist, fill with defaults if missing
     for key, default_value in DEFAULT_CONFIG.items():
         if key not in config:
-            config[key] = default_value
+            config[key] = dict(default_value) if isinstance(default_value, dict) else default_value
 
-    # Validate numeric values are non-negative
-    numeric_params = list(DEFAULT_CONFIG.keys())
-    for param in numeric_params:
-        if config[param] < 0:
-            raise ValueError("{} must be non-negative".format(param))
+    # Override blocks: keys given replace the defaults one by one
+    for block in OVERRIDE_PARAMS:
+        if not isinstance(config[block], dict):
+            raise ValueError("{} must be an object of parameter values".format(block))
+        merged = dict(DEFAULT_CONFIG[block])
+        merged.update(config[block])
+        for key, value in merged.items():
+            if key not in DEFAULT_CONFIG or key in OVERRIDE_PARAMS:
+                raise ValueError("{} has unknown parameter {}".format(block, key))
+            _validate_value(key, value, block + "." + key)
+        config[block] = merged
+
+    for param in DEFAULT_CONFIG:
+        if param not in OVERRIDE_PARAMS:
+            _validate_value(param, config[param], param)
 
     # Validate percentage/ratio values
     if not 0 <= config["decomposition_strictness"] <= 1:

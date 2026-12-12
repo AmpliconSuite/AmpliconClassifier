@@ -6,7 +6,6 @@ import argparse
 from collections import Counter
 import contextlib
 from concurrent.futures import ProcessPoolExecutor, as_completed
-import copy
 import io
 import inspect
 import logging
@@ -23,7 +22,8 @@ from intervaltree import IntervalTree, Interval
 
 from ampclasslib.ac_annotation import *
 from ampclasslib.ac_io import *
-from ampclasslib.ac_util import ConfigVars, add_chr_aliases, is_human_viral_hybrid, write_patched_graph
+from ampclasslib.ac_util import ConfigVars, add_chr_aliases, config_overrides, cycles_file_source, is_human_viral_hybrid, write_patched_graph
+from ampclasslib.bfb_walk_evidence import everted_edge_keys, summarize_bfb_evidence
 from ampclasslib.classification_records import (
     AmpliconInput, AmpliconRecord, ClassificationContext, Feature, collect_amplicon_records
 )
@@ -394,114 +394,18 @@ def cycle_contains_foldback(cycle, segSeqD):
     return False
 
 
-# proportion of cycles with foldbacks
+# native BFB evidence from the walks; see ampclasslib/bfb_walk_evidence.py
 def cycles_file_bfb_props(cycleList, segSeqD, cycleCNs, invalidInds, graphf, graph_cns, amp_id=None):
-    FB_breaks = 0.0
-    distal_breaks = 0.0
-    lin_breaks = 0.0
+    ev = summarize_bfb_evidence(cycleList, segSeqD, cycleCNs, everted_edge_keys(graphf, add_chr_tag))
+    hasEC = nonbfb_cycles_are_ecdna(ev.nonbfb_cycle_inds, cycleList, segSeqD, cycleCNs, graph_cns, amp_id=amp_id)
+    if set(ev.bfb_inds).issubset(set(invalidInds)):
+        return 0, 0, 0, False, ev.nonbfb_cycle_inds, []
 
-    bfb_weight = 0.0
-    non_bfb_cycle_weight = 0.0
-    tot_bfb_supp_cycles = 0
+    if ev.passes_gate():
+        fb_bwp, nfb_bwp, bfb_cwp = ev.proportions()
+        return fb_bwp, nfb_bwp, bfb_cwp, hasEC, ev.nonbfb_cycle_inds, ev.bfb_inds
 
-    non_bfb_cycle_inds = []
-    bfb_cycle_inds = []
-
-    for ind, ocycle in enumerate(cycleList):
-        cycle = copy.copy(ocycle)
-        if cycle[0] != 0:
-            cycle.append(cycle[0])
-
-        removed_zero_one_len_cycle = []
-        for x in cycle:
-            if segSeqD[abs(x)][2] - segSeqD[abs(x)][1] > 1:
-                removed_zero_one_len_cycle.append(x)
-
-        if not removed_zero_one_len_cycle:
-            continue
-
-        cycle = removed_zero_one_len_cycle
-
-        # elide tiny (<1 kb) out-and-back excursions: a short segment whose cycle neighbors
-        # reconnect on the same chromosome within fb_dist_cut (e.g. a small insertion sitting
-        # at a foldback). Dropping it lets the underlying foldback be recognized as BFB-like.
-        is_closed = len(cycle) > 1 and cycle[0] == cycle[-1]
-        core = cycle[:-1] if is_closed else cycle
-        if len(core) > 2:
-            kept = []
-            for i, x in enumerate(core):
-                prev_x, next_x = core[i - 1], core[(i + 1) % len(core)]
-                d = get_diff(prev_x, next_x, segSeqD)
-                if segSeqD[abs(x)][2] - segSeqD[abs(x)][1] < 1000 and d is not None and d < ConfigVars.fb_dist_cut:
-                    continue
-                kept.append(x)
-
-            if kept and len(kept) < len(core):
-                cycle = (kept + [kept[0]]) if is_closed else kept
-
-        hit_valid_sv = False
-        isBFBelem = False
-        illegalBFB = False
-        for a, b in zip(cycle[:-1], cycle[1:]):
-            # changes direction on same chrom
-            diff = get_diff(a, b, segSeqD)
-            aSize = get_size([a, ], segSeqD)
-            bSize = get_size([b, ], segSeqD)
-            if aSize < ConfigVars.minCycleSize and bSize < ConfigVars.minCycleSize:
-                continue
-
-            # check if front and back are connected via everted edge
-            front_to_back_connection = amp_encompassed(cycle, segSeqD, graphf, add_chr_tag)
-            if front_to_back_connection:
-                illegalBFB = True
-                hit_valid_sv = True
-
-            else:
-                if a * b < 0 and segSeqD[abs(a)][0] == segSeqD[abs(b)][0]:
-                    hit_valid_sv = True
-                    if diff is not None and diff < ConfigVars.fb_dist_cut:
-                        isBFBelem = True
-                        FB_breaks += cycleCNs[ind]
-
-                    else:
-                        distal_breaks += cycleCNs[ind]
-
-                elif diff is None or diff > ConfigVars.tot_min_del:
-                    hit_valid_sv = True
-                    distal_breaks += cycleCNs[ind]
-
-                if segSeqD[abs(a)][0] != segSeqD[abs(b)][0] and not (a == 0 or b == 0):
-                    illegalBFB = True
-
-        if illegalBFB:
-            isBFBelem = False
-
-        ocsize = get_size(ocycle, segSeqD)
-        # trivial path
-        if ocycle[0] == 0 and not hit_valid_sv and ocsize > 100000:
-            lin_breaks += cycleCNs[ind]
-
-        if isBFBelem:
-            tot_bfb_supp_cycles += 1
-            bfb_weight += cycleCNs[ind]
-            bfb_cycle_inds.append(ind)
-
-        elif ocycle[0] != 0 and ocsize > 30000:
-            non_bfb_cycle_weight += cycleCNs[ind]
-            non_bfb_cycle_inds.append(ind)
-
-    hasEC = nonbfb_cycles_are_ecdna(non_bfb_cycle_inds, cycleList, segSeqD, cycleCNs, graph_cns, amp_id=amp_id)
-    minBFBCyclesRequired = 2
-
-    if set(bfb_cycle_inds).issubset(set(invalidInds)):
-        return 0, 0, 0, False, non_bfb_cycle_inds, []
-
-    if FB_breaks > 1.5 and tot_bfb_supp_cycles >= minBFBCyclesRequired:
-        tot = float(FB_breaks + distal_breaks + lin_breaks)
-        return FB_breaks / tot, distal_breaks / tot, bfb_weight / (non_bfb_cycle_weight + bfb_weight), hasEC, \
-               non_bfb_cycle_inds, bfb_cycle_inds
-
-    return 0, 0, 0, False, non_bfb_cycle_inds, bfb_cycle_inds
+    return 0, 0, 0, False, ev.nonbfb_cycle_inds, ev.bfb_inds
 
 
 def check_max_cn(ec_cycle_inds, cycleList, segSeqD, graph_cns):
@@ -730,12 +634,14 @@ def classifyConnections(cycleSet1, cycleSet2, clfs):
 
 
 # categories = ["No amp/Invalid", "Linear", "Trivial cycle", "Complex-non-cyclic", "Complex-cyclic"]
-def classifyAmpliconProfile(amp_profile, rearr_e, totalCompCyclicCont, totCyclicCont, tot_over_min_cn, has_hybrid, force=False):
+def classifyAmpliconProfile(amp_profile, rearr_e, totalCompCyclicCont, totCyclicCont, tot_over_min_cn, has_hybrid, force=False,
+                            highCNCompCyclicCont=0):
     if amp_profile["Virus"] == 1:
         return "Virus"
 
     cycSig = amp_profile["Trivial cycle"] + amp_profile["Complex-cyclic"]
-    if ((cycSig > ConfigVars.cycCut or totalCompCyclicCont > ConfigVars.compCycContCut) and
+    if ((cycSig > ConfigVars.cycCut or totalCompCyclicCont > ConfigVars.compCycContCut or
+            highCNCompCyclicCont > ConfigVars.compCycHighCNContCut) and
             totCyclicCont > ConfigVars.anyCycContcut and tot_over_min_cn > ConfigVars.ampLenOverMinCN):
         return "Cyclic"
 
@@ -754,11 +660,11 @@ def classifyAmpliconProfile(amp_profile, rearr_e, totalCompCyclicCont, totCyclic
             return "No amp/Invalid"
 
         elif amp_profile["No amp/Invalid"] > 0:
-            if amp_profile["Linear"] / float(amp_profile["No amp/Invalid"]) > 0.25:
-                if rearr_e >= 5:
-                    return "Complex-non-cyclic"
-
-                return "Linear"
+            amp_mass = amp_profile["Linear"]
+            if ConfigVars.nofscna_count_cnc:
+                amp_mass += amp_profile["Complex-non-cyclic"]
+            if amp_mass / float(amp_profile["No amp/Invalid"]) > 0.25:
+                return rearranged_linear_class(rearr_e, tot_over_min_cn)
 
         if force:
             del amp_profile["No amp/Invalid"]
@@ -766,7 +672,18 @@ def classifyAmpliconProfile(amp_profile, rearr_e, totalCompCyclicCont, totCyclic
                 return "Cyclic"
 
         maxCat = max(amp_profile.items(), key=operator.itemgetter(1))[0]
+        if maxCat == "Linear" and not ConfigVars.rearr_cnc_require_invalid_mass:
+            return rearranged_linear_class(rearr_e, tot_over_min_cn)
+
         return maxCat
+
+
+def rearranged_linear_class(rearr_e, tot_over_min_cn):
+    # a Linear-dominated amplicon with many rearrangement edges is Complex-non-cyclic
+    if rearr_e >= ConfigVars.rearr_cnc_min_edges and tot_over_min_cn >= ConfigVars.rearr_cnc_min_amp_len:
+        return "Complex-non-cyclic"
+
+    return "Linear"
 
 
 def classifyBFB(fb_read_prop, fb_bwp, nonbfb_sig, bfb_cyc_ratio, maxCN, tot_over_min_cn):
@@ -1983,6 +1900,7 @@ def get_raw_cycle_props(cycleList, cycleCNs, segSeqD, maxCN, rearr_e, tot_over_m
     cycleWeights = []
     rearrCycleInds = set()
     totalCompCyclicCont = 0
+    highCNCompCyclicCont = 0
     totCyclicCont = 0
     AMP_dvaluesDict = {x: 0.0 for x in categories}
     invalidInds = []
@@ -2012,6 +1930,8 @@ def get_raw_cycle_props(cycleList, cycleCNs, segSeqD, maxCN, rearr_e, tot_over_m
                         rearrCycleInds.add(ind)
                         if circCyc:
                             totalCompCyclicCont += get_size(cycle, segSeqD)
+                            if 0 < ConfigVars.compCycHighCN <= cycleCNs[ind]:
+                                highCNCompCyclicCont += get_size(cycle, segSeqD)
 
                     if circCyc:
                         totCyclicCont += get_size(cycle, segSeqD)
@@ -2027,7 +1947,8 @@ def get_raw_cycle_props(cycleList, cycleCNs, segSeqD, maxCN, rearr_e, tot_over_m
 
     # anything stored in AMP_dvaluesDict prior to running classify will get used in classification
     # make sure you're not putting in other properties before here.
-    ampClass = classifyAmpliconProfile(AMP_dvaluesDict, rearr_e, totalCompCyclicCont, totCyclicCont, tot_over_min_cn, has_hybrid)
+    ampClass = classifyAmpliconProfile(AMP_dvaluesDict, rearr_e, totalCompCyclicCont, totCyclicCont, tot_over_min_cn, has_hybrid,
+                                       highCNCompCyclicCont=highCNCompCyclicCont)
 
     return totalCompCyclicCont, totCyclicCont, ampClass, totalWeight, AMP_dvaluesDict, invalidInds, cycleTypes, cycleWeights, rearrCycleInds
 
@@ -2053,19 +1974,29 @@ def warn_if_chrom_names_mismatch(amplicon_input, segSeqD, context):
             logger.warning("Warning! --ref GRCh37 was set, but chromosome naming is not consistent with GRCh37 ('1', '2', etc.)\n")
 
 
+def parameter_overrides_for(cycles_file):
+    # CycleExtractor decompositions are classified with ConfigVars.cycleextractor_overrides
+    if cycles_file_source(cycles_file) == "CycleExtractor":
+        return "CycleExtractor", ConfigVars.cycleextractor_overrides
+    return None, {}
+
+
 def process_amplicon(amplicon_input, context):
-    logger.info("Classification started: {} {}".format(
-        amplicon_input.sample_name, amplicon_input.amplicon_number
+    source, overrides = parameter_overrides_for(amplicon_input.cycles_file)
+    logger.info("Classification started: {} {}{}".format(
+        amplicon_input.sample_name, amplicon_input.amplicon_number,
+        " ({} walks: using cycleextractor_overrides)".format(source) if overrides else ""
     ))
-    segSeqD, cycleList, cycleCNs, lc_filtered_cycle_count = parseCycle(
-        amplicon_input.cycles_file, amplicon_input.graph_file, context.add_chr_tag, context.lcD,
-        context.patch_links
-    )
-    warn_if_chrom_names_mismatch(amplicon_input, segSeqD, context)
-    return run_classification(
-        amplicon_input, segSeqD, cycleList, cycleCNs, lc_filtered_cycle_count,
-        context.lcD, context.gene_lookup, context.ncRNA_lookup
-    )
+    with config_overrides(overrides):
+        segSeqD, cycleList, cycleCNs, lc_filtered_cycle_count = parseCycle(
+            amplicon_input.cycles_file, amplicon_input.graph_file, context.add_chr_tag, context.lcD,
+            context.patch_links
+        )
+        warn_if_chrom_names_mismatch(amplicon_input, segSeqD, context)
+        return run_classification(
+            amplicon_input, segSeqD, cycleList, cycleCNs, lc_filtered_cycle_count,
+            context.lcD, context.gene_lookup, context.ncRNA_lookup
+        )
 
 
 def init_worker_context(context):
@@ -2197,9 +2128,9 @@ def run_classification(amplicon_input, segSeqD, cycleList, cycleCNs, lc_filtered
 
     if bfb_suppressed_as_artifact:
         bfbClass = False
-        if non_fb_rearr_e >= 4 and tot_over_min_cn > ConfigVars.compCycContCut and maxCN > ConfigVars.sig_amp:
+        if non_fb_rearr_e >= 4 and tot_over_min_cn > ConfigVars.fb_artifact_min_amp_len and maxCN > ConfigVars.sig_amp:
             ampClass = "Complex-non-cyclic"
-        elif tot_over_min_cn > ConfigVars.compCycContCut and maxCN > ConfigVars.sig_amp:
+        elif tot_over_min_cn > ConfigVars.fb_artifact_min_amp_len and maxCN > ConfigVars.sig_amp:
             ampClass = "Linear"
         else:
             ampClass = INVALID_CLASS
@@ -2545,6 +2476,8 @@ if __name__ == "__main__":
         sys.exit(1)
 
     set_config_vars(config, args)
+    logger.info("Parameter values for CycleExtractor decompositions: {}".format(
+        ", ".join("{}={}".format(k, v) for k, v in sorted(ConfigVars.cycleextractor_overrides.items()))))
 
     if args.jobs < 1:
         logger.error("--jobs must be >= 1")
