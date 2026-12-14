@@ -26,7 +26,7 @@ AmpliconClassifier is included with [AmpliconSuite-pipeline](https://github.com/
 
 #### Step 1: Create and activate a conda environment
 ```bash
-conda create -n ampliconclassifier "python>=3.8"
+conda create -n ampliconclassifier "python>=3.9"
 conda activate ampliconclassifier
 ```
 

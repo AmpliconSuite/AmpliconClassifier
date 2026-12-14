@@ -7,7 +7,7 @@ name = "AmpliconClassifier"
 dynamic = ["version"]
 description = "Classify AmpliconArchitect outputs by focal amplification type"
 readme = "README.md"
-requires-python = ">=3.8"
+requires-python = ">=3.9"
 license = {text = "BSD-2-Clause"}
 authors = [
     {name = "Bafna Lab"}
@@ -17,7 +17,7 @@ dependencies = [
     "numpy",
     "pandas",
     "scipy",
-    "BFBArchitect==1.0.3",
+    "BFBArchitect==1.0.4",
 ]
 
 [project.optional-dependencies]
