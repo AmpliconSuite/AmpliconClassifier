@@ -27,7 +27,7 @@ from ampclasslib.bfb_walk_evidence import everted_edge_keys, summarize_bfb_evide
 from ampclasslib.classification_records import (
     AmpliconInput, AmpliconRecord, ClassificationContext, Feature, collect_amplicon_records
 )
-from ampclasslib.config_params import load_config
+from ampclasslib.config_params import DEFAULT_CONFIG, load_config, nondefault_parameter_lines
 from ampclasslib._version import __ampliconclassifier_version__
 from ampclasslib.fan_ml import classify_from_edges as _fan_classify_from_edges
 from ampclasslib import known_false_filter
@@ -2398,13 +2398,13 @@ if __name__ == "__main__":
                         choices=["hg19", "GRCh37", "hg38", "GRCh38", "GRCh38_viral", "mm10", "GRCm38"], required=True)
 
     parser.add_argument("-o", help="Output filename prefix", required=True)
-    parser.add_argument("--min_flow", type=float, help="Minimum flow to consider among decomposed paths (1.0).",
-                        default=1.0)
+    parser.add_argument("--min_flow", type=float, help="Minimum flow to consider among decomposed paths (1.0). "
+                        "Overrides min_flow in --config when given.")
     parser.add_argument("--min_size", type=float, help="Minimum cycle size (in bp) to consider as valid amplicon "
                         "(5000).")
     parser.add_argument("--decomposition_strictness", help="Value between 0 and 1 reflecting how strictly to filter "
                         "low CN decompositions (default = 0.1). Higher values filter more of the low-weight "
-                        "decompositions.", type=float, default=0.1)
+                        "decompositions. Overrides decomposition_strictness in --config when given.", type=float)
     parser.add_argument("--force", help="Disable No-FSCNA/Invalid class if possible", action='store_true')
     parser.add_argument("--add_chr_tag", help="Add \'chr\' to the beginning of chromosome names in input files.",
                         action='store_true')
@@ -2482,6 +2482,10 @@ if __name__ == "__main__":
         sys.exit(1)
 
     set_config_vars(config, args)
+    # Values in effect after the config file and the command-line flags, so a run's log records its parameters
+    for line in nondefault_parameter_lines({key: getattr(ConfigVars, key) for key in DEFAULT_CONFIG
+                                            if hasattr(ConfigVars, key)}):
+        logger.info(line)
     logger.info("Parameter values for CycleExtractor decompositions: {}".format(
         ", ".join("{}={}".format(k, v) for k, v in sorted(ConfigVars.cycleextractor_overrides.items()))))
 
@@ -2565,8 +2569,9 @@ if __name__ == "__main__":
     patch_links = read_patch_regions(args.ref)
     ncRNAFileLoc = get_ncrna_file_loc(args.ref)
 
-    if 0 <= args.decomposition_strictness <= 1:
-        decomposition_strictness = args.decomposition_strictness
+    # the config file's value unless --decomposition_strictness was given (set_config_vars applied both)
+    if 0 <= ConfigVars.decomposition_strictness <= 1:
+        decomposition_strictness = ConfigVars.decomposition_strictness
     else:
         logger.error("--decomposition_strictness must be a value between 0 and 1")
         sys.exit(1)
