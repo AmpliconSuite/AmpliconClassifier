@@ -322,9 +322,14 @@ You can create a custom configuration file and pass it using:
 ```bash
 amplicon_classifier.py --config my_custom_config.json ...
 ```
+Parameters left out of the file keep their defaults.
+
+Do not edit `ampclasslib/default_config.json`. Without `--config`, AmpliconClassifier always runs with its built-in defaults: it restores that file when it differs, and logs a warning that lists the values it did not use.
+
+The log of every run records the parameters in effect that differ from the defaults, after the config file and the command-line flags are both applied, or says that all parameters have their default values.
 
 ### Via Command Line
-Some parameters can be overridden directly via command-line arguments:
+Some parameters can be overridden directly via command-line arguments. A flag that is given takes precedence over the same parameter in `--config`; a flag that is left out does not change it:
 - `--min_flow`: Override `min_flow`
 - `--min_size`: Override `minCycleSize`
 - `--decomposition_strictness`: Override `decomposition_strictness`
