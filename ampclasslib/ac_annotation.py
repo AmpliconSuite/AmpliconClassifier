@@ -202,7 +202,7 @@ def amplicon_annotation(cycleList, segSeqD, bfb_cycle_inds, ecIndexClusters, inv
                         seg_t = IntervalTree([Interval(l, r + 1)])
                         olapping_low_cns = [x for x in graph_cns[chrom][l:r + 1] if x.data < 4 and not is_human_viral_hybrid(ref, cycleList[b_ind], segSeqD)]
                         for x in olapping_low_cns:
-                            seg_t.chop(x.begin, x.end + 1)
+                            seg_t.chop(x.begin, x.end)
 
                         for x in seg_t:
                             bfb_interval_dict[chrom].append((x.begin, x.end))
@@ -224,7 +224,7 @@ def amplicon_annotation(cycleList, segSeqD, bfb_cycle_inds, ecIndexClusters, inv
                             seg_t = IntervalTree([Interval(l, r+1)])
                             olapping_low_cns = [x for x in graph_cns[chrom][l:r+1] if x.data < 4 and not is_human_viral_hybrid(ref, cycleList[e_ind], segSeqD)]
                             for x in olapping_low_cns:
-                                seg_t.chop(x.begin, x.end+1)
+                                seg_t.chop(x.begin, x.end)
 
                             for x in seg_t:
                                 ec_interval_dict[chrom].append((x.begin, x.end))
@@ -256,10 +256,10 @@ def amplicon_annotation(cycleList, segSeqD, bfb_cycle_inds, ecIndexClusters, inv
                                                 and not is_human_viral_hybrid(ref, cycleList[o_ind],
                                                                                          segSeqD)]
                             for x in olapping_low_cns:
-                                seg_t.chop(x.begin, x.end + 1)
+                                seg_t.chop(x.begin, x.end)
 
                             for x in seg_t:
-                                used_segs[chrom].addi(x.begin, x.end + 1)
+                                used_segs[chrom].addi(x.begin, x.end)
                                 ec_interval_dict[chrom].append((x.begin, x.end))
 
                             break
