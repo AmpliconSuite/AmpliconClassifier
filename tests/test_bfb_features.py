@@ -11,6 +11,7 @@ from ampclasslib.classification_records import Feature
 from amplicon_classifier import (
     BFBARCHITECT_SOURCE,
     AC_SOURCE,
+    bfb_intervals_from_cycles,
     bfbarchitect_whole_graph_preflight,
     cycle_indices_overlapping_bfb_intervals,
     is_foldback_qc_artifact,
@@ -76,6 +77,35 @@ class BFBFeatureTests(unittest.TestCase):
         snapped = snap_bfbarchitect_intervals([("chr1", 112, 339)], seq_edges, add_chr_tag=False)
 
         self.assertEqual(snapped, [("chr1", 100, 350)])
+
+    def test_snapped_bfbarchitect_interval_is_half_open(self):
+        seq_edges = [{"chrom": "chr1", "start": s, "end": s + 999} for s in (1000, 2000, 3000)]
+        for region, expected in (
+            ((1000, 2999), (1000, 3000)),  # ends on a segment end
+            ((1000, 3000), (1000, 3000)),  # ends on a segment start: that segment is not included
+            ((1999, 3999), (2000, 4000)),  # starts on a segment end: that segment is not included
+        ):
+            with self.subTest(region=region):
+                snapped = snap_bfbarchitect_intervals([("chr1", *region)], seq_edges, add_chr_tag=False)
+                self.assertEqual(snapped, [("chr1", *expected)])
+
+    def test_bfb_intervals_are_half_open_around_trimmed_low_cn(self):
+        # graph segments 1000-1999 (CN 10), 2000-2999 (CN 2), 3000-3999 (CN 10), both ends included
+        seq_edges = [{"chrom": "chr1", "start": s, "end": s + 999} for s in (1000, 2000, 3000)]
+        graph_cns = defaultdict(IntervalTree)
+        for edge, cn in zip(seq_edges, (10, 2, 10)):
+            graph_cns["chr1"].addi(edge["start"], edge["end"] + 1, cn)
+        expected = {"chr1": [(1000, 2000), (3000, 4000)]}
+
+        one_segment = bfb_intervals_from_cycles([[1]], {1: ("chr1", 1000, 3999)}, {0}, [], graph_cns, "GRCh38")
+        per_graph_segment = bfb_intervals_from_cycles(
+            [[1, 2, 3]], {i: ("chr1", e["start"], e["end"]) for i, e in enumerate(seq_edges, 1)}, {0}, [], graph_cns, "GRCh38")
+        region = snap_bfbarchitect_intervals([("chr1", 1000, 3999)], seq_edges, add_chr_tag=False)
+        from_bfbarchitect = restrict_to_amplified_graph_segments(interval_dict_from_intervals(region), graph_cns)
+
+        self.assertEqual(one_segment, expected)
+        self.assertEqual(per_graph_segment, expected)
+        self.assertEqual(from_bfbarchitect, expected)
 
     def test_cycle_indices_use_high_overlap_threshold(self):
         segSeqD = {

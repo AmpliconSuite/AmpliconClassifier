@@ -1235,10 +1235,11 @@ def add_interval_dict(target, source):
 
 
 def graph_segment_endpoints(seq_edges):
+    # half-open: a segment's end is one past its last base, the same point as the start of an adjacent segment
     endpoints = defaultdict(list)
     for edge in seq_edges:
         endpoints[edge["chrom"]].append(edge["start"])
-        endpoints[edge["chrom"]].append(edge["end"])
+        endpoints[edge["chrom"]].append(edge["end"] + 1)
 
     return endpoints
 
@@ -1258,7 +1259,7 @@ def snap_bfbarchitect_intervals(intervals, seq_edges, add_chr_tag):
             continue
 
         snapped_start = snap_position_to_nearest_endpoint(start, endpoints)
-        snapped_end = snap_position_to_nearest_endpoint(end, endpoints)
+        snapped_end = snap_position_to_nearest_endpoint(end + 1, endpoints)
         if snapped_start == snapped_end:
             continue
 
@@ -1340,7 +1341,7 @@ def bfb_intervals_from_cycles(cycleList, segSeqD, cycle_indices, invalidInds, gr
                 if x.data < 4 and not is_human_viral_hybrid(ref, cycleList[b_ind], segSeqD)
             ]
             for x in low_cn_intervals:
-                seg_t.chop(x.begin, x.end + 1)
+                seg_t.chop(x.begin, x.end)
 
             for x in seg_t:
                 bfb_interval_dict[chrom].append((x.begin, x.end))

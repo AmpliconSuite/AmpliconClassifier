@@ -155,6 +155,31 @@ class ResultsReportingTests(unittest.TestCase):
         self.assertNotIn("Cyclic_1", feature_dict)
         self.assertIn("FAN_1", feature_dict)
 
+    def test_ecdna_intervals_are_half_open_around_trimmed_low_cn(self):
+        with tempfile.TemporaryDirectory(prefix="ac-reporting-") as tmpdir:
+            graph = Path(tmpdir) / "sample_amplicon1_graph.txt"
+            graph.write_text("sequence chr1:1000- chr1:1999+ 10\nsequence chr1:2000- chr1:2999+ 2\n"
+                             "sequence chr1:3000- chr1:3999+ 10\n", encoding="utf-8")
+            # cycle 2 lies inside the ecDNA, so its segments are added to the feature too
+            for cycles in ([[1]], [[2, 4], [1]]):
+                with self.subTest(cycles=cycles):
+                    _, _, _, feature_dict, _, _ = amplicon_annotation(
+                        cycleList=cycles,
+                        segSeqD={0: ("", 0, 0), 1: ("chr1", 1000, 3999), 2: ("chr1", 1000, 1999), 4: ("chr1", 3000, 3999)},
+                        bfb_cycle_inds=[],
+                        ecIndexClusters=[[0]],
+                        invalidInds=[],
+                        bfbStat=False,
+                        ecStat=True,
+                        ampClass="Cyclic",
+                        graphf=str(graph),
+                        add_chr_tag=False,
+                        lcD=defaultdict(IntervalTree),
+                        ref="GRCh38",
+                    )
+                    self.assertEqual(feature_dict["ecDNA_1"], {"chr1": [(1000, 2000), (3000, 4000)]})
+                    self.assertFalse(feature_dict["unknown_1"])
+
     def test_annotation_keeps_fan_decomposition_when_fallback_intervals_are_filtered(self):
         with tempfile.TemporaryDirectory(prefix="ac-reporting-") as tmpdir:
             graph = Path(tmpdir) / "sample_amplicon1_graph.txt"
