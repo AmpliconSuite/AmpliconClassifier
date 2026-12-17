@@ -3,6 +3,7 @@ import os
 import unittest
 from collections import defaultdict
 from types import SimpleNamespace
+from unittest.mock import patch
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 
 import _pathfix  # noqa: F401
@@ -468,6 +469,22 @@ class BFBFeatureTests(unittest.TestCase):
             ac.BFBARCHITECT_RECONSTRUCT = old_reconstruct
             ac.BFBARCHITECT_CENTROMERES = old_centromeres
             ac.ConfigVars.bfbarchitect_deletion = old_deletion
+
+    def test_run_bfbarchitect_reconstruct_passes_the_time_limit(self):
+        calls = []
+
+        def fake_reconstruct(_graphf, **kwargs):
+            calls.append(kwargs)
+            return []
+
+        self.assertEqual(ac.ConfigVars.bfbarchitect_max_time, 7200)
+        with patch.object(ac, "args", SimpleNamespace(bfb_threads=1), create=True), \
+                patch.object(ac, "BFBARCHITECT_RECONSTRUCT", fake_reconstruct), \
+                patch.object(ac, "BFBARCHITECT_CENTROMERES", {"chr1": 100000000}):
+            for limit, expected in ((7200, 7200), (0, None)):
+                with patch.object(ac.ConfigVars, "bfbarchitect_max_time", limit):
+                    ac.run_bfbarchitect_reconstruct("graph.txt", whole_graph=False)
+                self.assertEqual(calls[-1]["max_time"], expected)
 
     def test_bfbarchitect_region_is_restricted_to_amplified_graph_segments(self):
         graph_cns = defaultdict(IntervalTree)

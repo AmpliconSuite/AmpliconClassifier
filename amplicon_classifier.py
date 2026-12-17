@@ -1059,6 +1059,9 @@ def run_bfbarchitect_reconstruct(graphf, whole_graph, reverse_polarity=False, re
             kwargs, sig_params, "min_lp_bound", ConfigVars.bfbarchitect_min_lp_bound
         )
 
+    # A solve that runs out of time returns an answer that can differ between runs, so allow more than BFBArchitect's 900 s.
+    _add_bfbarchitect_kwarg_if_supported(kwargs, sig_params, "max_time", ConfigVars.bfbarchitect_max_time or None)
+
     if reverse_polarity:
         _add_bfbarchitect_kwarg_if_supported(kwargs, sig_params, "reverse_polarity", True)
 

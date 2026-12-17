@@ -17,7 +17,7 @@ dependencies = [
     "numpy",
     "pandas",
     "scipy",
-    "BFBArchitect==1.0.4",
+    "BFBArchitect==1.0.5",
 ]
 
 [project.optional-dependencies]

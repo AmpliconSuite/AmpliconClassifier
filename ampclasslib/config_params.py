@@ -53,7 +53,8 @@ DEFAULT_CONFIG = {
     "min_bfb_feature_size": 5000,      # minimum BFB feature size (bp) after CN trimming; smaller features are dropped
     "bfbarchitect_max_score": 2.8,     # maximum BFBArchitect score considered passing
     "bfbarchitect_cycle_overlap_threshold": 0.95,  # min cycle overlap with BFBArchitect intervals to mark BFB
-    "bfbarchitect_min_lp_bound": 25,  # stop Gurobi early when the root LP relaxation bound exceeds this value
+    "bfbarchitect_min_lp_bound": 25,  # no BFBArchitect reconstruction when the best possible fit per copy exceeds this value
+    "bfbarchitect_max_time": 7200,  # seconds allowed per BFBArchitect reconstruction (0 = no limit); timed-out results may not repeat
     "bfbarchitect_deletion": True,  # BFBArchitect deletion correction (its default before 1.0.3)
     "bfbarchitect_max_region_segments": 50,              # max segments in a BFB candidate region before skipping it
     "bfbarchitect_whole_graph_max_sequence_edges": 150,  # skip whole-graph fallback above this graph size if foldback signal is weak
