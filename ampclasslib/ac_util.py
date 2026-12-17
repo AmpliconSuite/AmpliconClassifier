@@ -78,6 +78,7 @@ class ConfigVars:
         bfbarchitect_max_score = 2.8
         bfbarchitect_cycle_overlap_threshold = 0.95
         bfbarchitect_min_lp_bound = 25
+        bfbarchitect_max_time = 7200
         bfbarchitect_deletion = True
         bfbarchitect_max_region_segments = 50
         bfbarchitect_whole_graph_max_sequence_edges = 150

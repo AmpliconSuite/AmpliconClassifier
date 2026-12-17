@@ -249,8 +249,13 @@ BFB is a specific type of genomic amplification mechanism characterized by inver
 
 ### `bfbarchitect_min_lp_bound`
 - **Default:** 25
-- **Description:** Optional Gurobi-only early-stop threshold for BFBArchitect. When the root LP relaxation bound exceeds this value, BFBArchitect returns no reconstruction for that region.
-- **Usage:** Passed to BFBArchitect's `reconstruct_bfb_from_graph()` as `min_lp_bound`. This is ignored by non-Gurobi solvers and by older BFBArchitect versions that do not expose the parameter.
+- **Description:** Largest acceptable BFBArchitect fit (mismatch with the copy numbers and foldbacks) per BFB copy. When no BFB sequence fits within it, BFBArchitect returns no reconstruction for that region.
+- **Usage:** Passed to BFBArchitect's `reconstruct_bfb_from_graph()` as `min_lp_bound`. From BFBArchitect 1.0.5 it applies to every solver and to the best fit itself. Before, only Gurobi applied it, to an early estimate that could change between runs.
+
+### `bfbarchitect_max_time`
+- **Default:** 7200
+- **Description:** Time limit in seconds for each BFBArchitect reconstruction. Use 0 for no limit.
+- **Usage:** Passed to BFBArchitect's `reconstruct_bfb_from_graph()` as `max_time` (BFBArchitect's own default is 900). Most reconstructions take seconds. One that reaches the limit logs a warning and returns the best sequence found so far, which may differ between runs.
 
 ### `bfbarchitect_deletion`
 - **Default:** true
