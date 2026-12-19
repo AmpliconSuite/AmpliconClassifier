@@ -14,9 +14,9 @@ import operator
 import os
 import re
 import shlex
-import shutil
 import subprocess
 import sys
+import tempfile
 
 from intervaltree import IntervalTree, Interval
 
@@ -64,6 +64,10 @@ BFBARCHITECT_SOURCE = "BFBArchitect"
 BFBARCHITECT_FB_DIST_CUT = 50000  # foldback cutoff hardcoded in BFBArchitect; keep fb_dist_cut matched to it
 AC_SOURCE = "AC"
 BFBARCHITECT_UNSUPPORTED_KWARGS_WARNED = set()
+
+
+class BFBArchitectError(RuntimeError):
+    """BFBArchitect raised an error while reconstructing an amplicon. AC stops instead of reporting no BFB."""
 
 
 def get_bfbarchitect_version(bfbarchitect_module):
@@ -1207,8 +1211,25 @@ def run_bfbarchitect(graphf, fb_edges, output_prefix):
         return summary
 
     except Exception as e:
-        logger.warning("BFBArchitect failed for {}: {}".format(graphf, str(e)))
-        return empty_bfbarchitect_summary()
+        # An empty summary here would read as "no BFB found", so a solver failure (such as an expired
+        # licence) would silently change calls. Stop the run instead.
+        raise BFBArchitectError(
+            "BFBArchitect failed for {} ({}): {}: {}. Fix the cause and rerun, or rerun with --no_bfbarchitect "
+            "to classify without BFBArchitect.".format(output_prefix, graphf, type(e).__name__, e)
+        ) from e
+
+
+def run_bfbarchitect_with_patch_links(graphf, fb_edges, output_prefix):
+    """Run BFBArchitect on the graph with --patch_links applied, if any were given."""
+    if not patch_links or args.no_bfbarchitect:
+        return run_bfbarchitect(graphf, fb_edges, output_prefix)
+
+    # A folder of its own for each amplicon, so runs and workers writing beside the same -o never
+    # overwrite or delete each other's patched graphs.
+    with tempfile.TemporaryDirectory(prefix="tmp_patched_graph_", dir=os.path.dirname(args.o) or ".") as tmp_dir:
+        tmp_gf = os.path.join(tmp_dir, os.path.basename(graphf))
+        bfb_graphf = tmp_gf if write_patched_graph(graphf, patch_links, tmp_gf) else graphf
+        return run_bfbarchitect(bfb_graphf, fb_edges, output_prefix)
 
 
 def interval_dict_from_intervals(intervals):
@@ -2058,9 +2079,14 @@ def classify_amplicons(amplicon_inputs, classification_context, jobs):
                 executor.submit(process_amplicon_worker, amplicon_input): index
                 for index, amplicon_input in enumerate(amplicon_inputs)
             }
-            for future in as_completed(future_to_index):
-                index = future_to_index[future]
-                record_completed(index, future.result())
+            try:
+                for future in as_completed(future_to_index):
+                    index = future_to_index[future]
+                    record_completed(index, future.result())
+            except BaseException:
+                # don't start the amplicons still queued once one has failed
+                executor.shutdown(wait=True, cancel_futures=True)
+                raise
     else:
         for index, amplicon_input in enumerate(amplicon_inputs):
             record_completed(index, process_amplicon(amplicon_input, classification_context))
@@ -2157,14 +2183,7 @@ def run_classification(amplicon_input, segSeqD, cycleList, cycleCNs, lc_filtered
     if bfb_suppressed_as_artifact:
         bfbarchitect_summary = empty_bfbarchitect_summary()
     else:
-        bfb_graphFile = graphFile
-        if patch_links and not args.no_bfbarchitect:
-            tmp_dir = os.path.join(os.path.dirname(args.o), "tmp_patched_graphs")
-            os.makedirs(tmp_dir, exist_ok=True)
-            tmp_gf = os.path.join(tmp_dir, os.path.basename(graphFile))
-            if write_patched_graph(graphFile, patch_links, tmp_gf):
-                bfb_graphFile = tmp_gf
-        bfbarchitect_summary = run_bfbarchitect(bfb_graphFile, fb_edges, "{}_{}".format(sName, ampN))
+        bfbarchitect_summary = run_bfbarchitect_with_patch_links(graphFile, fb_edges, "{}_{}".format(sName, ampN))
 
     native_bfb_cycle_inds = list(bfb_cycle_inds) if bfbClass else []
     bfb_features = build_bfb_features(
@@ -2726,7 +2745,11 @@ if __name__ == "__main__":
     else:
         logger.info("Classifying {} amplicons with 1 worker process".format(len(amplicon_inputs)))
 
-    amplicon_records = classify_amplicons(amplicon_inputs, classification_context, jobs)
+    try:
+        amplicon_records = classify_amplicons(amplicon_inputs, classification_context, jobs)
+    except BFBArchitectError as e:
+        logger.error(str(e))
+        sys.exit(1)
 
     logger.info("Classification stage completed")
 
@@ -2791,10 +2814,6 @@ if __name__ == "__main__":
             logger.warning("Could not import make_results_table.py. Skipping results table creation.")
         except Exception as e:
             logger.warning("Failed to create results table: {}".format(str(e)))
-
-    tmp_patched_dir = os.path.join(os.path.dirname(args.o), "tmp_patched_graphs")
-    if os.path.isdir(tmp_patched_dir):
-        shutil.rmtree(tmp_patched_dir)
 
     logger.info("")
     logger.info("Complete")
