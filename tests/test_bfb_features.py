@@ -523,6 +523,74 @@ class BFBFeatureTests(unittest.TestCase):
         self.assertEqual([f.feature_id for f in features], ["BFB_1"])
 
 
+class BFBArchitectFailureTests(unittest.TestCase):
+    def test_bfbarchitect_error_stops_the_run(self):
+        def fake_reconstruct(*_args, **_kwargs):
+            raise RuntimeError("solver licence expired")
+
+        with self.assertRaises(ac.BFBArchitectError) as caught:
+            BFBFeatureTests._run_with_fake_bfbarchitect(self, fake_reconstruct)
+
+        message = str(caught.exception)
+        self.assertIn("test_amplicon", message)
+        self.assertIn("solver licence expired", message)
+        self.assertIn("--no_bfbarchitect", message)
+        self.assertIsInstance(caught.exception.__cause__, RuntimeError)
+
+
+class PatchedGraphTempDirTests(unittest.TestCase):
+    def _with_module_state(self, out_dir, fake_run, fake_write):
+        names = ("args", "patch_links", "run_bfbarchitect", "write_patched_graph")
+        saved = {name: getattr(ac, name) for name in names if hasattr(ac, name)}
+        try:
+            ac.args = SimpleNamespace(no_bfbarchitect=False, o=os.path.join(out_dir, "sample"))
+            ac.patch_links = {"chr1": ["patch"]}
+            ac.run_bfbarchitect = fake_run
+            ac.write_patched_graph = fake_write
+            return ac.run_bfbarchitect_with_patch_links("/in/sample_amplicon1_graph.txt", 2, "sample_amplicon1")
+        finally:
+            for name in names:
+                if name in saved:
+                    setattr(ac, name, saved[name])
+                elif hasattr(ac, name):
+                    delattr(ac, name)
+
+    def test_runs_beside_the_same_output_do_not_share_patched_graphs(self):
+        seen = []
+
+        def fake_write(_graphf, _patch_links, out_path):
+            with open(out_path, "w") as handle:
+                handle.write("patched for {}\n".format(len(seen)))
+            return True
+
+        def fake_run(graphf, _fb_edges, _prefix):
+            seen.append(graphf)
+            if len(seen) == 1:
+                # a second run with the same graph name finishes while this one is still using its graph
+                fake_run.inner = self._with_module_state(out_dir, fake_run, fake_write)
+            with open(graphf) as handle:
+                return handle.read()
+
+        with TemporaryDirectory() as out_dir:
+            outer = self._with_module_state(out_dir, fake_run, fake_write)
+            leftovers = os.listdir(out_dir)
+
+        self.assertNotEqual(seen[0], seen[1])
+        self.assertEqual(os.path.basename(seen[0]), "sample_amplicon1_graph.txt")
+        self.assertEqual(outer, "patched for 0\n")
+        self.assertEqual(fake_run.inner, "patched for 1\n")
+        self.assertEqual(leftovers, [])
+
+    def test_unpatched_graph_is_used_when_patching_writes_nothing(self):
+        seen = []
+        with TemporaryDirectory() as out_dir:
+            self._with_module_state(out_dir, lambda graphf, *_: seen.append(graphf), lambda *_: False)
+            leftovers = os.listdir(out_dir)
+
+        self.assertEqual(seen, ["/in/sample_amplicon1_graph.txt"])
+        self.assertEqual(leftovers, [])
+
+
 class BFBArchitectImportWarningTests(unittest.TestCase):
     def test_missing_package_is_reported_as_not_installed(self):
         error = ModuleNotFoundError("No module named 'bfbarchitect'", name="bfbarchitect")
