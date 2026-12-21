@@ -1,0 +1,44 @@
+#list_version	1.0
+#reference	GRCh37
+#Segments and SV positions use the coordinates AC reports for AA graph segments, with bare chromosome names; this list also serves hg19. One line per stored set of ends; an event can have several. people and gnomad_sv are evidence only; matching uses segments and svs, and the footprint file built from them (known_false_footprints_GRCh37.tsv).
+event_id	segments	svs	people	gnomad_sv	admitted	notes
+1	10:46947130-47023104;10:47023191-47059582;10:47059717-47151345	10:47059581+->10:47023103+;10:47059717-->10:47023191-	51	.	2026-12-04	locus L1, 52 people locus, 13 types; row cohorts HMF:47 PCAW:4
+1	10:46947268-47023128;10:47023303-47150853	10:47059580-->10:47023303-;10:47059588+->10:47023127+	50	.	2026-12-04	locus L1, 52 people locus, 13 types; row cohorts HMF:46 PCAW:4
+2	16:70877700-70977799;16:70979890-71202392	.	26	.	2026-12-04	locus L2, 32 people locus, 11 types; row cohorts HMF:26
+2	16:70880417-70977799;16:70979890-71202484	.	26	.	2026-12-04	locus L2, 32 people locus, 11 types; row cohorts HMF:26
+2	16:70877400-70977799;16:70979890-71208300	.	5	.	2026-12-04	locus L2, 32 people locus, 11 types; row cohorts HMF:5
+2	16:70880583-71191500	.	2	.	2026-12-04	locus L2, 32 people locus, 11 types; row cohorts HMF:2
+3	6:57204980-57284911;6:57289356-57297190;6:57301246-57314903	6:57289356-->6:57284910+;6:57301246-->6:57297189+	8	.	2026-12-04	locus L3, 10 people locus, 7 types; row cohorts HMF:8
+3	6:57205500-57284911;6:57289356-57297190;6:57301246-57364454	6:57289356-->6:57284910+;6:57301246-->6:57297189+	2	.	2026-12-04	locus L3, 10 people locus, 7 types; row cohorts HMF:2
+4	1:120560188-120696900	.	2	.	2026-12-04	locus L4, 9 people locus, 5 types; row cohorts HMF:1 PCAW:1
+4	1:120551978-120632499	.	2	.	2026-12-04	locus L4, 9 people locus, 5 types; row cohorts PCAW:1 HMF:1
+4	1:120553009-120636550	.	3	.	2026-12-04	locus L4, 9 people locus, 5 types; row cohorts HMF:2 PCAW:1
+4	1:120550090-120697158	.	2	.	2026-12-04	locus L4, 9 people locus, 5 types; row cohorts HMF:2
+5	8:2195407-2285233	.	7	.	2026-12-04	locus L5, 9 people locus, 4 types; row cohorts HMF:7
+5	8:2192958-2285272	.	2	.	2026-12-04	locus L5, 9 people locus, 4 types; row cohorts HMF:2
+6	14:106785632-106786328;15:22296403-22336853;15:22344093-22596195	15:22344093-->15:22336852+	2	.	2026-12-04	locus L7, 6 people locus, 3 types; row cohorts HMF:2
+6	15:22295819-22336853;15:22344093-22596195	15:22344093-->15:22336852+;15:22383652-->15:22373078+	2	.	2026-12-04	locus L7, 6 people locus, 3 types; row cohorts HMF:2
+6	15:22361715-22596195	15:22383652-->15:22373078+	2	.	2026-12-04	locus L7, 6 people locus, 3 types; row cohorts HMF:2
+6	14:106032614-107288051;15:22480000-22500000	.	9	.	2026-12-05	IGH locus (chr14:106.03-107.29) and its 15q11.2 copy (chr15:22.48-22.50); found by the genome-wide scan through the 15q11.2 copy; merged into event 6, which shares its 15q11.2 copy
+7	16:33368167-33428645	16:33379405-->16:33373849+	3	.	2026-12-04	locus L8, 6 people locus, 3 types; row cohorts HMF:3
+7	16:33367997-33447780	16:33379405-->16:33373915+	3	.	2026-12-04	locus L8, 6 people locus, 3 types; row cohorts HMF:3
+8	17:21302994-21321277;17:21322821-21355197	.	2	.	2026-12-04	locus L9, 6 people locus, 5 types; row cohorts HMF:2
+8	17:21303089-21321277;17:21322821-21354341;7:57708512-57712243	7:57712242+->17:21303089-	2	.	2026-12-04	locus L9, 6 people locus, 5 types; row cohorts HMF:2
+8	17:21302813-21321277;17:21322821-21353620	.	2	.	2026-12-04	locus L9, 6 people locus, 5 types; row cohorts HMF:2
+8	17:20764081-20792197;17:21093803-21178530;17:21185640-21273023;17:21291300-21321277;17:21322821-21358200;17:21495122-21557664;17:25309645-25335525;20:26117444-26128639;20:26138830-26220634;7:57608175-57712276	.	25	.	2026-12-05	multi-chromosome shape of the chr17:21.3 event (about 4 Mb span, chr17/chr20/chr7): DNA amplified in at least 8 of the 25 people carrying the event's chr20:26.0-26.3 to chr7:57 junctions
+9	6:295370-382461	.	4	.	2026-12-04	locus L10, 6 people locus, 4 types; row cohorts HMF:4
+9	6:255992-382461	.	2	.	2026-12-04	locus L10, 6 people locus, 4 types; row cohorts HMF:2
+10	17:34436348-34491619	.	5	.	2026-12-04	locus L11, 5 people locus, 4 types; row cohorts HMF:4 PCAW:1
+11	1:144813000-144981129	1:144901046-->1:144896296+;1:144906809-->1:144896296+;1:144906809-->1:144901179+	3	.	2026-12-04	locus L12, 5 people locus, 4 types; row cohorts PCAW:2 HMF:1
+11	1:144816300-144981663	1:144906809-->1:144901179+	2	.	2026-12-04	locus L12, 5 people locus, 4 types; row cohorts PCAW:1 HMF:1
+12	1:149636344-149752910	.	2	.	2026-12-04	locus L13, 5 people locus, 3 types; row cohorts HMF:2
+12	1:149630700-149755500	.	3	.	2026-12-04	locus L13, 5 people locus, 3 types; row cohorts HMF:3
+13	4:3559585-3611643;4:3612704-3613376;4:3618618-3636488	4:3618618-->4:3613375+;4:3627542-->4:3598730-	3	.	2026-12-04	locus L14, 5 people locus, 4 types; row cohorts HMF:3
+13	4:3570021-3613376;4:3618618-3636547	4:3618618-->4:3613375+;4:3627535-->4:3598730-	2	.	2026-12-04	locus L14, 5 people locus, 4 types; row cohorts HMF:2
+14	15:20390949-20634002;22:17039553-17060403	15:20549016+->15:20546045-;15:20589559-->15:20581519+	2	.	2026-12-04	locus L15, 4 people locus, 3 types; row cohorts HMF:2
+14	15:20390803-20589080	15:20549016+->15:20546045-	2	.	2026-12-04	locus L15, 4 people locus, 3 types; row cohorts HMF:2
+15	16:21509685-21594442;16:22621469-22710751	16:22710750+->16:21594441+	2	.	2026-12-04	locus L16, 4 people locus, 3 types; row cohorts HMF:2
+15	16:21509752-21594442;16:22547266-22710751	16:22710750+->16:21594441+	2	.	2026-12-04	locus L16, 4 people locus, 3 types; row cohorts HMF:2
+16	7:143896348-144074267	.	2	.	2026-12-04	locus L17, 4 people locus, 4 types; row cohorts PCAW:2
+16	7:143877361-144073785	.	2	.	2026-12-04	locus L17, 4 people locus, 4 types; row cohorts HMF:2
+17	16:15048324-15123729	.	3	.	2026-12-04	locus L18, 3 people locus, 2 types; row cohorts HMF:3

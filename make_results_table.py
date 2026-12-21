@@ -461,6 +461,7 @@ def make_results_table(input_file, classification_file, summary_map=None, sample
                 sample_cnv_calls_path[fields[0]] = fields[1]
 
     result_rows = []
+    samples_seen = {}
     cyc_graph_lookup_dct = cycles_graph_lookup if cycles_graph_lookup else cycles_graph_amp_lookup(input_file)
     with open(classification_file) as classification_file_handle:
         classBedDir = classBase + "_classification_bed_files/"
@@ -530,6 +531,7 @@ def make_results_table(input_file, classification_file, summary_map=None, sample
                 sumf = sumf_dict[(sample_name, cfile_dir)]
             else:
                 sumf = "Not provided"
+            samples_seen.setdefault((sample_name, cfile_dir), sumf)
 
             amplicon_prefix = cycles_file.rsplit("_cycles.txt")[0]
             if ":" not in amplicon_prefix:
@@ -581,9 +583,14 @@ def make_results_table(input_file, classification_file, summary_map=None, sample
                     summary_files, contains_viral
                 ))
 
-        for k in set(sumf_dict.keys()) - sumf_used:
+        # samples with no reportable feature (none found, or all removed by AC's filters) keep one NA row; this
+        # includes samples only seen in the classification file, e.g. in single-amplicon mode without a summary map
+        no_feature_keys = set(sumf_dict.keys()) - sumf_used
+        named = {k[0] for k in sumf_used} | {k[0] for k in sumf_dict}
+        no_feature_keys |= {k for k in samples_seen if k[0] not in named}
+        for k in sorted(no_feature_keys):
             print(k[0] + " had no identifiable focal amplifications in the AA amplicons")
-            sumf = sumf_dict[k]
+            sumf = sumf_dict.get(k, samples_seen.get(k, "Not provided"))
             sample_name = k[0]
             curr_sample_metadata = sample_metadata_dict[sample_name]
             cnv_bed_path = sample_cnv_calls_path[sample_name]

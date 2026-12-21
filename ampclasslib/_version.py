@@ -1,1 +1,1 @@
-__ampliconclassifier_version__ = "2.0.1"
+__ampliconclassifier_version__ = "2.1.0"

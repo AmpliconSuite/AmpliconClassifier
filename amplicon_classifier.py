@@ -6,7 +6,6 @@ import argparse
 from collections import Counter
 import contextlib
 from concurrent.futures import ProcessPoolExecutor, as_completed
-import copy
 import io
 import inspect
 import logging
@@ -15,21 +14,23 @@ import operator
 import os
 import re
 import shlex
-import shutil
 import subprocess
 import sys
+import tempfile
 
 from intervaltree import IntervalTree, Interval
 
 from ampclasslib.ac_annotation import *
 from ampclasslib.ac_io import *
-from ampclasslib.ac_util import ConfigVars, is_human_viral_hybrid, write_patched_graph
+from ampclasslib.ac_util import ConfigVars, add_chr_aliases, config_overrides, cycles_file_source, is_human_viral_hybrid, write_patched_graph
+from ampclasslib.bfb_walk_evidence import everted_edge_keys, summarize_bfb_evidence
 from ampclasslib.classification_records import (
     AmpliconInput, AmpliconRecord, ClassificationContext, Feature, collect_amplicon_records
 )
-from ampclasslib.config_params import load_config
+from ampclasslib.config_params import DEFAULT_CONFIG, load_config, nondefault_parameter_lines
 from ampclasslib._version import __ampliconclassifier_version__
 from ampclasslib.fan_ml import classify_from_edges as _fan_classify_from_edges
+from ampclasslib import known_false_filter
 from ampclasslib.tid_filter import check_tid as _check_tid
 
 
@@ -63,6 +64,10 @@ BFBARCHITECT_SOURCE = "BFBArchitect"
 BFBARCHITECT_FB_DIST_CUT = 50000  # foldback cutoff hardcoded in BFBArchitect; keep fb_dist_cut matched to it
 AC_SOURCE = "AC"
 BFBARCHITECT_UNSUPPORTED_KWARGS_WARNED = set()
+
+
+class BFBArchitectError(RuntimeError):
+    """BFBArchitect raised an error while reconstructing an amplicon. AC stops instead of reporting no BFB."""
 
 
 def get_bfbarchitect_version(bfbarchitect_module):
@@ -393,114 +398,18 @@ def cycle_contains_foldback(cycle, segSeqD):
     return False
 
 
-# proportion of cycles with foldbacks
+# native BFB evidence from the walks; see ampclasslib/bfb_walk_evidence.py
 def cycles_file_bfb_props(cycleList, segSeqD, cycleCNs, invalidInds, graphf, graph_cns, amp_id=None):
-    FB_breaks = 0.0
-    distal_breaks = 0.0
-    lin_breaks = 0.0
+    ev = summarize_bfb_evidence(cycleList, segSeqD, cycleCNs, everted_edge_keys(graphf, add_chr_tag))
+    hasEC = nonbfb_cycles_are_ecdna(ev.nonbfb_cycle_inds, cycleList, segSeqD, cycleCNs, graph_cns, amp_id=amp_id)
+    if set(ev.bfb_inds).issubset(set(invalidInds)):
+        return 0, 0, 0, False, ev.nonbfb_cycle_inds, []
 
-    bfb_weight = 0.0
-    non_bfb_cycle_weight = 0.0
-    tot_bfb_supp_cycles = 0
+    if ev.passes_gate():
+        fb_bwp, nfb_bwp, bfb_cwp = ev.proportions()
+        return fb_bwp, nfb_bwp, bfb_cwp, hasEC, ev.nonbfb_cycle_inds, ev.bfb_inds
 
-    non_bfb_cycle_inds = []
-    bfb_cycle_inds = []
-
-    for ind, ocycle in enumerate(cycleList):
-        cycle = copy.copy(ocycle)
-        if cycle[0] != 0:
-            cycle.append(cycle[0])
-
-        removed_zero_one_len_cycle = []
-        for x in cycle:
-            if segSeqD[abs(x)][2] - segSeqD[abs(x)][1] > 1:
-                removed_zero_one_len_cycle.append(x)
-
-        if not removed_zero_one_len_cycle:
-            continue
-
-        cycle = removed_zero_one_len_cycle
-
-        # elide tiny (<1 kb) out-and-back excursions: a short segment whose cycle neighbors
-        # reconnect on the same chromosome within fb_dist_cut (e.g. a small insertion sitting
-        # at a foldback). Dropping it lets the underlying foldback be recognized as BFB-like.
-        is_closed = len(cycle) > 1 and cycle[0] == cycle[-1]
-        core = cycle[:-1] if is_closed else cycle
-        if len(core) > 2:
-            kept = []
-            for i, x in enumerate(core):
-                prev_x, next_x = core[i - 1], core[(i + 1) % len(core)]
-                d = get_diff(prev_x, next_x, segSeqD)
-                if segSeqD[abs(x)][2] - segSeqD[abs(x)][1] < 1000 and d is not None and d < ConfigVars.fb_dist_cut:
-                    continue
-                kept.append(x)
-
-            if kept and len(kept) < len(core):
-                cycle = (kept + [kept[0]]) if is_closed else kept
-
-        hit_valid_sv = False
-        isBFBelem = False
-        illegalBFB = False
-        for a, b in zip(cycle[:-1], cycle[1:]):
-            # changes direction on same chrom
-            diff = get_diff(a, b, segSeqD)
-            aSize = get_size([a, ], segSeqD)
-            bSize = get_size([b, ], segSeqD)
-            if aSize < ConfigVars.minCycleSize and bSize < ConfigVars.minCycleSize:
-                continue
-
-            # check if front and back are connected via everted edge
-            front_to_back_connection = amp_encompassed(cycle, segSeqD, graphf, add_chr_tag)
-            if front_to_back_connection:
-                illegalBFB = True
-                hit_valid_sv = True
-
-            else:
-                if a * b < 0 and segSeqD[abs(a)][0] == segSeqD[abs(b)][0]:
-                    hit_valid_sv = True
-                    if diff is not None and diff < ConfigVars.fb_dist_cut:
-                        isBFBelem = True
-                        FB_breaks += cycleCNs[ind]
-
-                    else:
-                        distal_breaks += cycleCNs[ind]
-
-                elif diff is None or diff > ConfigVars.tot_min_del:
-                    hit_valid_sv = True
-                    distal_breaks += cycleCNs[ind]
-
-                if segSeqD[abs(a)][0] != segSeqD[abs(b)][0] and not (a == 0 or b == 0):
-                    illegalBFB = True
-
-        if illegalBFB:
-            isBFBelem = False
-
-        ocsize = get_size(ocycle, segSeqD)
-        # trivial path
-        if ocycle[0] == 0 and not hit_valid_sv and ocsize > 100000:
-            lin_breaks += cycleCNs[ind]
-
-        if isBFBelem:
-            tot_bfb_supp_cycles += 1
-            bfb_weight += cycleCNs[ind]
-            bfb_cycle_inds.append(ind)
-
-        elif ocycle[0] != 0 and ocsize > 30000:
-            non_bfb_cycle_weight += cycleCNs[ind]
-            non_bfb_cycle_inds.append(ind)
-
-    hasEC = nonbfb_cycles_are_ecdna(non_bfb_cycle_inds, cycleList, segSeqD, cycleCNs, graph_cns, amp_id=amp_id)
-    minBFBCyclesRequired = 2
-
-    if set(bfb_cycle_inds).issubset(set(invalidInds)):
-        return 0, 0, 0, False, non_bfb_cycle_inds, []
-
-    if FB_breaks > 1.5 and tot_bfb_supp_cycles >= minBFBCyclesRequired:
-        tot = float(FB_breaks + distal_breaks + lin_breaks)
-        return FB_breaks / tot, distal_breaks / tot, bfb_weight / (non_bfb_cycle_weight + bfb_weight), hasEC, \
-               non_bfb_cycle_inds, bfb_cycle_inds
-
-    return 0, 0, 0, False, non_bfb_cycle_inds, bfb_cycle_inds
+    return 0, 0, 0, False, ev.nonbfb_cycle_inds, ev.bfb_inds
 
 
 def check_max_cn(ec_cycle_inds, cycleList, segSeqD, graph_cns):
@@ -729,12 +638,14 @@ def classifyConnections(cycleSet1, cycleSet2, clfs):
 
 
 # categories = ["No amp/Invalid", "Linear", "Trivial cycle", "Complex-non-cyclic", "Complex-cyclic"]
-def classifyAmpliconProfile(amp_profile, rearr_e, totalCompCyclicCont, totCyclicCont, tot_over_min_cn, has_hybrid, force=False):
+def classifyAmpliconProfile(amp_profile, rearr_e, totalCompCyclicCont, totCyclicCont, tot_over_min_cn, has_hybrid, force=False,
+                            highCNCompCyclicCont=0):
     if amp_profile["Virus"] == 1:
         return "Virus"
 
     cycSig = amp_profile["Trivial cycle"] + amp_profile["Complex-cyclic"]
-    if ((cycSig > ConfigVars.cycCut or totalCompCyclicCont > ConfigVars.compCycContCut) and
+    if ((cycSig > ConfigVars.cycCut or totalCompCyclicCont > ConfigVars.compCycContCut or
+            highCNCompCyclicCont > ConfigVars.compCycHighCNContCut) and
             totCyclicCont > ConfigVars.anyCycContcut and tot_over_min_cn > ConfigVars.ampLenOverMinCN):
         return "Cyclic"
 
@@ -753,11 +664,11 @@ def classifyAmpliconProfile(amp_profile, rearr_e, totalCompCyclicCont, totCyclic
             return "No amp/Invalid"
 
         elif amp_profile["No amp/Invalid"] > 0:
-            if amp_profile["Linear"] / float(amp_profile["No amp/Invalid"]) > 0.25:
-                if rearr_e >= 5:
-                    return "Complex-non-cyclic"
-
-                return "Linear"
+            amp_mass = amp_profile["Linear"]
+            if ConfigVars.nofscna_count_cnc:
+                amp_mass += amp_profile["Complex-non-cyclic"]
+            if amp_mass / float(amp_profile["No amp/Invalid"]) > 0.25:
+                return rearranged_linear_class(rearr_e, tot_over_min_cn)
 
         if force:
             del amp_profile["No amp/Invalid"]
@@ -765,7 +676,18 @@ def classifyAmpliconProfile(amp_profile, rearr_e, totalCompCyclicCont, totCyclic
                 return "Cyclic"
 
         maxCat = max(amp_profile.items(), key=operator.itemgetter(1))[0]
+        if maxCat == "Linear" and not ConfigVars.rearr_cnc_require_invalid_mass:
+            return rearranged_linear_class(rearr_e, tot_over_min_cn)
+
         return maxCat
+
+
+def rearranged_linear_class(rearr_e, tot_over_min_cn):
+    # a Linear-dominated amplicon with many rearrangement edges is Complex-non-cyclic
+    if rearr_e >= ConfigVars.rearr_cnc_min_edges and tot_over_min_cn >= ConfigVars.rearr_cnc_min_amp_len:
+        return "Complex-non-cyclic"
+
+    return "Linear"
 
 
 def classifyBFB(fb_read_prop, fb_bwp, nonbfb_sig, bfb_cyc_ratio, maxCN, tot_over_min_cn):
@@ -1116,7 +1038,7 @@ def run_bfbarchitect_visualize(cycles_file, graph_file, output_prefix):
 def run_bfbarchitect_reconstruct(graphf, whole_graph, reverse_polarity=False, region=None):
     kwargs = {
         "centromere_dict": BFBARCHITECT_CENTROMERES,
-        "solver": None,
+        "solver": None if getattr(args, "bfb_solver", "auto") == "auto" else args.bfb_solver,
         "multiple": False,
         "whole_graph": whole_graph,
         "threads": args.bfb_threads,
@@ -1141,8 +1063,14 @@ def run_bfbarchitect_reconstruct(graphf, whole_graph, reverse_polarity=False, re
             kwargs, sig_params, "min_lp_bound", ConfigVars.bfbarchitect_min_lp_bound
         )
 
+    # A solve that runs out of time returns an answer that can differ between runs, so allow more than BFBArchitect's 900 s.
+    _add_bfbarchitect_kwarg_if_supported(kwargs, sig_params, "max_time", ConfigVars.bfbarchitect_max_time or None)
+
     if reverse_polarity:
         _add_bfbarchitect_kwarg_if_supported(kwargs, sig_params, "reverse_polarity", True)
+
+    # BFBArchitect 1.0.3 turned deletion correction off by default; AC's BFB calls were tuned with it on.
+    _add_bfbarchitect_kwarg_if_supported(kwargs, sig_params, "deletion", bool(ConfigVars.bfbarchitect_deletion))
 
     def _round_scores(results):
         for res in results or []:
@@ -1283,8 +1211,25 @@ def run_bfbarchitect(graphf, fb_edges, output_prefix):
         return summary
 
     except Exception as e:
-        logger.warning("BFBArchitect failed for {}: {}".format(graphf, str(e)))
-        return empty_bfbarchitect_summary()
+        # An empty summary here would read as "no BFB found", so a solver failure (such as an expired
+        # licence) would silently change calls. Stop the run instead.
+        raise BFBArchitectError(
+            "BFBArchitect failed for {} ({}): {}: {}. Fix the cause and rerun, or rerun with --no_bfbarchitect "
+            "to classify without BFBArchitect.".format(output_prefix, graphf, type(e).__name__, e)
+        ) from e
+
+
+def run_bfbarchitect_with_patch_links(graphf, fb_edges, output_prefix):
+    """Run BFBArchitect on the graph with --patch_links applied, if any were given."""
+    if not patch_links or args.no_bfbarchitect:
+        return run_bfbarchitect(graphf, fb_edges, output_prefix)
+
+    # A folder of its own for each amplicon, so runs and workers writing beside the same -o never
+    # overwrite or delete each other's patched graphs.
+    with tempfile.TemporaryDirectory(prefix="tmp_patched_graph_", dir=os.path.dirname(args.o) or ".") as tmp_dir:
+        tmp_gf = os.path.join(tmp_dir, os.path.basename(graphf))
+        bfb_graphf = tmp_gf if write_patched_graph(graphf, patch_links, tmp_gf) else graphf
+        return run_bfbarchitect(bfb_graphf, fb_edges, output_prefix)
 
 
 def interval_dict_from_intervals(intervals):
@@ -1314,10 +1259,11 @@ def add_interval_dict(target, source):
 
 
 def graph_segment_endpoints(seq_edges):
+    # half-open: a segment's end is one past its last base, the same point as the start of an adjacent segment
     endpoints = defaultdict(list)
     for edge in seq_edges:
         endpoints[edge["chrom"]].append(edge["start"])
-        endpoints[edge["chrom"]].append(edge["end"])
+        endpoints[edge["chrom"]].append(edge["end"] + 1)
 
     return endpoints
 
@@ -1337,7 +1283,7 @@ def snap_bfbarchitect_intervals(intervals, seq_edges, add_chr_tag):
             continue
 
         snapped_start = snap_position_to_nearest_endpoint(start, endpoints)
-        snapped_end = snap_position_to_nearest_endpoint(end, endpoints)
+        snapped_end = snap_position_to_nearest_endpoint(end + 1, endpoints)
         if snapped_start == snapped_end:
             continue
 
@@ -1419,7 +1365,7 @@ def bfb_intervals_from_cycles(cycleList, segSeqD, cycle_indices, invalidInds, gr
                 if x.data < 4 and not is_human_viral_hybrid(ref, cycleList[b_ind], segSeqD)
             ]
             for x in low_cn_intervals:
-                seg_t.chop(x.begin, x.end + 1)
+                seg_t.chop(x.begin, x.end)
 
             for x in seg_t:
                 bfb_interval_dict[chrom].append((x.begin, x.end))
@@ -1738,6 +1684,151 @@ def choose_similarity_filter_targets(similarity_rows, feature_registry, pval):
     return feats_to_filter, amps_to_filter, filter_events
 
 
+def _feature_locations(classification_results):
+    """feature ID -> (index into the per-amplicon lists, feature name as in feature_dict, e.g. 'ecDNA_1')."""
+    locations = {}
+    for ind, record in enumerate(classification_results.records):
+        for feature_id, info in record.feature_registry.items():
+            locations[feature_id] = (ind, info["feature_type"] + "_" + info["feature_number"])
+
+    return locations
+
+
+def remove_features(classification_results, feature_ids, reason):
+    """
+    Remove features from every AC output, by feature ID. Shared by --filter_similar and the known false filter.
+
+    A FAN feature is amplicon scope: removing it removes every feature of its amplicon. Cycles that touch a
+    removed feature's intervals are marked invalid, removed features drop out of the SV summary 'features'
+    column, and the amplicon's ecDNA+/BFB+/FAN+ status and ecDNA counts are recomputed from the features that
+    remain. An amplicon left with no features becomes No-FSCNA. Returns the set of feature IDs removed.
+    """
+    locations = _feature_locations(classification_results)
+    to_remove = defaultdict(set)
+    for feature_id in feature_ids:
+        if feature_id not in locations:
+            logger.warning("Cannot remove unknown feature {} ({})".format(feature_id, reason))
+            continue
+        ind, feat_name = locations[feature_id]
+        to_remove[ind].add(feat_name)
+
+    removed_ids = set()
+    for ind in sorted(to_remove):
+        record = classification_results.records[ind]
+        feature_dict = classification_results.fd_list[ind]
+        feat_names = to_remove[ind]
+        whole_amplicon = any(feature_type_from_name(x) in AMPLICON_SCOPE_FILTER_TYPES for x in feat_names)
+        if whole_amplicon:
+            feat_names = feat_names | set(feature_dict.keys())
+
+        # feature intervals end one past their last base (segment end + 1)
+        removed_ivald = defaultdict(IntervalTree)
+        name_to_id = {info["feature_type"] + "_" + info["feature_number"]: fid
+                      for fid, info in record.feature_registry.items()}
+        for feat_name in feat_names:
+            for chrom, ivals in feature_dict.get(feat_name, {}).items():
+                for start, end in ivals:
+                    if end > start:
+                        removed_ivald[chrom].addi(start, end)
+
+        # per-feature outputs
+        for d in (feature_dict, classification_results.prop_list[ind], classification_results.ftgd_list[ind][2],
+                  classification_results.ftgd_list[ind][3]):
+            for feat_name in feat_names:
+                d.pop(feat_name, None)
+
+        for feat_name in feat_names:
+            complexity_key = (record.sample_name, record.amplicon_number, feat_name)
+            classification_results.featComplexityD.pop(complexity_key, None)
+            record.feature_complexity.pop(complexity_key, None)
+            feature_id = name_to_id.get(feat_name)
+            if feature_id is None:
+                continue
+            removed_ids.add(feature_id)
+            for registry in (record.feature_registry, classification_results.feature_registry,
+                             record.full_featname_to_graph, record.full_featname_to_intervals,
+                             classification_results.full_featname_to_graph,
+                             classification_results.full_featname_to_intervals):
+                registry.pop(feature_id, None)
+
+        # cycles touching a removed feature become invalid
+        cycles_entry = classification_results.ftci_list[ind]
+        cycleList, segSeqD, invalidInds = cycles_entry[1], cycles_entry[3], cycles_entry[6]
+        for cind, cycle in enumerate(cycleList):
+            if cind in invalidInds:
+                continue
+            for seg_id in cycle:
+                if seg_id == 0:
+                    continue
+                chrom, start, end = segSeqD[abs(seg_id)]
+                if removed_ivald[chrom].overlaps(start, end + 1):
+                    invalidInds.append(cind)
+                    break
+
+        # SV summary 'features' column, recomputed from the remaining features
+        for line in classification_results.bpgi_list[ind][1:]:
+            line[6] = sv_feature_labels(feature_dict, line[0], line[1], line[2], line[3])
+
+        # amplicon status, from the reportable features that remain (not the 'unknown' remainder, nor empty ones)
+        ampClass, ecStat, bfbStat, ecAmpliconCount = classification_results.AMP_classifications[ind]
+        n_removed_ec = sum(1 for x in feat_names if feature_type_from_name(x) == "ecDNA")
+        remaining_types = {feature_type_from_name(k) for k, v in feature_dict.items()
+                           if feature_type_from_name(k) != "unknown" and any(v.values())}
+        new_ec_count = 0 if not remaining_types else max(0, ecAmpliconCount - n_removed_ec)
+        if "ecDNA" not in remaining_types:
+            ecStat, new_ec_count = False, 0
+        if "BFB" not in remaining_types:
+            bfbStat = False
+            if ind < len(classification_results.bfbarchitect_summaries) and \
+                    classification_results.bfbarchitect_summaries[ind]:
+                classification_results.bfbarchitect_summaries[ind]["bfb_sources"] = "NA"
+        if not remaining_types:
+            ampClass = NO_FSCNA_CLASS
+
+        classification_results.samp_to_ec_count[record.sample_name] -= ecAmpliconCount - new_ec_count
+        classification_results.AMP_classifications[ind] = (ampClass, ecStat, bfbStat, new_ec_count)
+        record.classification = classification_results.AMP_classifications[ind]
+        record.ec_count = new_ec_count
+        if whole_amplicon:
+            fan_result = classification_results.fan_results[ind] if ind < len(classification_results.fan_results) else None
+            if fan_result and fan_result.get("decision") == "FAN":
+                fan_result["decision"] = "not_FAN"
+                fan_result["probability"] = 0.0
+                fan_result["removed_by"] = reason
+
+    return removed_ids
+
+
+def run_known_false_filter(args, classification_results):
+    """Match features to the known false amplicon list for args.ref and remove the matches. Logs each removal."""
+    event_list = known_false_filter.load_event_list(args.ref)
+    if event_list is None:
+        logger.info("No known false amplicon list for reference {}; skipping the known false filter".format(args.ref))
+        return
+
+    logger.info("Known false amplicon filter: list version {} ({} rows, reference {}; footprints for {} events)".format(
+        event_list.version, len(event_list.rows), event_list.reference, len(event_list.models)))
+    results = known_false_filter.match_known_false_features(
+        classification_results.feature_registry, event_list, lcD, add_chr_tag, ConfigVars.known_false_min_score,
+        ConfigVars.known_false_min_jaccard, ConfigVars.known_false_max_ignored_sv_size,
+        ConfigVars.known_false_min_copy_share, ConfigVars.known_false_private_sv_max_cn)
+    matched = sorted(fid for fid, res in results.items() if res[0])
+    n_matched, per_event, per_basis = known_false_filter.summarize(results)
+    logger.info("Known false amplicon filter: {} of {} evaluated features match (stored row {}, footprint {}, "
+                "both {})".format(n_matched, len(results), per_basis["row"], per_basis["footprint"], per_basis["both"]))
+    for event_id in sorted(per_event, key=known_false_filter.event_sort_key):
+        logger.info("  known false event {}: {} feature(s)".format(event_id, per_event[event_id]))
+    for feature_id in matched:
+        logger.info("Known false amplicon: removing {} ({})".format(
+            feature_id, known_false_filter.describe_match(results[feature_id])))
+
+    removed = remove_features(classification_results, matched, "known_false")
+    extra = sorted(removed - set(matched))
+    if extra:
+        logger.info("Known false amplicon: also removing {} feature(s) sharing an amplicon with a removed FAN: "
+                    "{}".format(len(extra), ", ".join(extra)))
+
+
 def filter_similar_amplicons(n_files, pval, feature_registry, similarity_rows, classification_results):
     # adjust the p value cutoff based on number of input amplicons
     if pval is None:
@@ -1775,146 +1866,18 @@ def filter_similar_amplicons(n_files, pval, feature_registry, similarity_rows, c
     if not feats_to_filter and not amps_to_filter:
         return
 
-    samp_amp_to_filt_ivald = defaultdict(lambda: defaultdict(IntervalTree))
-    samp_filt_set = set()
-    samp_amp_filt_set = set()
-    samp_amp_to_feat = defaultdict(set)
+    feature_ids = set()
     logger.info("The following " + str(len(feats_to_filter)) + " features will be removed:")
-    for x in feats_to_filter:
-        full_featname = "_".join(x)
-        logger.info(full_featname)
-        samp_amp = x[0] + "_" + x[1]
-        samp_filt_set.add(x[0])
-        samp_amp_filt_set.add(samp_amp)
-        merge_interval_trees(samp_amp_to_filt_ivald[samp_amp], interval_dict_to_tree(feature_registry[full_featname]["intervals"]))
-        samp_amp_to_feat[samp_amp].add((x[2], x[3]))
+    for x in sorted(feats_to_filter):
+        logger.info("_".join(x))
+        feature_ids.add("_".join(x))
 
     logger.info("The following " + str(len(amps_to_filter)) + " amplicons will be removed:")
     for sname, ampN in sorted(amps_to_filter):
         logger.info(sname + "_" + ampN)
-        samp_amp = sname + "_" + ampN
-        samp_filt_set.add(sname)
-        samp_amp_filt_set.add(samp_amp)
-        for feature_id in get_amplicon_feature_ids(feature_registry, sname, ampN):
-            feature_info = feature_registry[feature_id]
-            merge_interval_trees(samp_amp_to_filt_ivald[samp_amp],
-                                 interval_dict_to_tree(feature_info["intervals"]))
-            samp_amp_to_feat[samp_amp].add((feature_info["feature_type"], feature_info["feature_number"]))
+        feature_ids.update(get_amplicon_feature_ids(feature_registry, sname, ampN))
 
-    # now do the filtering
-    '''
-    The following ClassificationResults fields are updated during similarity filtering:
-    ftgd_list, ftci_list, bpgi_list, fd_list, prop_list, featComplexityD,
-    AMP_classifications, fan_results, and samp_to_ec_count.
-    '''
-
-    # map amplicon to the false regions
-
-    for sname, anum, ag_dict, nc_dict in classification_results.ftgd_list:
-        if sname + "_" + anum in samp_amp_filt_set:
-            filter_whole_amplicon = (sname, anum) in amps_to_filter
-            for feat_name in sorted(ag_dict.keys()):
-                fname, fnum = feat_name.rsplit("_", 1)
-                if filter_whole_amplicon or (sname, anum, fname, fnum) in feats_to_filter:
-                    ag_dict[feat_name].clear()
-
-            for feat_name in sorted(nc_dict.keys()):
-                fname, fnum = feat_name.rsplit("_", 1)
-                if filter_whole_amplicon or (sname, anum, fname, fnum) in feats_to_filter:
-                    nc_dict[feat_name].clear()
-
-    for ind, x in enumerate(classification_results.ftci_list):
-        # annotated_cycle_outname = os.path.basename(cyclesFile).rsplit("_cycles")[0] + "_annotated_cycles.txt"
-        # outname, cycleList, cycleCNs, segSeqD, bfb_cycle_inds, ecIndexClusters, invalidInds, rearrCycleInds = x
-        outname = x[0]
-        cycleList = x[1]
-        segSeqD = x[3]
-        invalidInds = x[6]
-        samp_amp = outname.rsplit("_annotated_cycles.txt")[0]
-        if samp_amp in samp_amp_filt_set:
-            filt_ivald = samp_amp_to_filt_ivald[samp_amp]
-            for cind, cyc in enumerate(cycleList):
-                for x in cyc:
-                    if filt_ivald[segSeqD[abs(x)][0]][segSeqD[abs(x)][1]:segSeqD[abs(x)][2]]:
-                        invalidInds.append(cind)
-                        break
-
-            classification_results.ftci_list[ind][6] = invalidInds
-
-    for ind, (sname, bpg_linelist, feature_dict, prop_dict) in enumerate(zip(
-            classification_results.sampNames, classification_results.bpgi_list,
-            classification_results.fd_list, classification_results.prop_list)):
-        ampN = classification_results.cyclesFiles[ind].rstrip("_cycles.txt").rsplit("_")[-1]
-        samp_amp = sname + "_" + ampN
-        if samp_amp in samp_amp_filt_set:
-            filter_whole_amplicon = (sname, ampN) in amps_to_filter
-            filt_ivald = samp_amp_to_filt_ivald[samp_amp]
-            for bpgi_ind, bpg_line in enumerate(bpg_linelist):
-                if filt_ivald[bpg_line[0]][bpg_line[1]] or filt_ivald[bpg_line[2]][bpg_line[3]]:
-                    bpg_line[6] = "None"
-
-            keys_to_del = set()
-            for feat_name, curr_fd in feature_dict.items():
-                fname, fnum = feat_name.rsplit("_", 1)
-                if filter_whole_amplicon or (sname, ampN, fname, fnum) in feats_to_filter:
-                    keys_to_del.add(feat_name)
-
-            for k in keys_to_del:
-                del feature_dict[k]
-                del prop_dict[k]
-
-    for sname, ampN, fname, fnum in feats_to_filter:
-        try:
-            del classification_results.featComplexityD[(sname, ampN, fname + "_" + fnum)]
-
-        except KeyError:
-            pass
-
-    for sname, ampN in amps_to_filter:
-        keys_to_del = [x for x in classification_results.featComplexityD if x[0] == sname and x[1] == ampN]
-        for key in keys_to_del:
-            del classification_results.featComplexityD[key]
-
-    for ind, sname in enumerate(classification_results.sampNames):
-        ampN = classification_results.cyclesFiles[ind].rstrip("_cycles.txt").rsplit("_")[-1]
-        samp_amp = sname + "_" + ampN
-        if samp_amp in samp_amp_filt_set:
-            ampClass, ecStat, bfbStat, ecAmpliconCount = classification_results.AMP_classifications[ind]
-            if (sname, ampN) in amps_to_filter:
-                if ecAmpliconCount:
-                    classification_results.samp_to_ec_count[sname] -= ecAmpliconCount
-
-                classification_results.AMP_classifications[ind] = (NO_FSCNA_CLASS, False, False, 0)
-                if ind < len(classification_results.fan_results):
-                    classification_results.fan_results[ind]["decision"] = "not_FAN"
-                    classification_results.fan_results[ind]["probability"] = 0.0
-                    classification_results.fan_results[ind]["filtered_by_similarity"] = True
-                continue
-
-            feats_to_remove = [x[0] for x in samp_amp_to_feat[samp_amp]]
-            was_ec_or_bfb = False
-            if "BFB" in feats_to_remove:
-                bfbStat = False
-                was_ec_or_bfb = True
-
-            for x in feats_to_remove:
-                if "ecDNA" in x:
-                    ecAmpliconCount-=1
-                    classification_results.samp_to_ec_count[sname]-=1
-
-            if ecAmpliconCount == 0 and ecStat:
-                ecStat = False
-                was_ec_or_bfb = True
-
-            if not ecStat and not bfbStat:
-                if not was_ec_or_bfb:
-                    ampClass = NO_FSCNA_CLASS
-
-                else:
-                    # TODO: Update this based on reclassification or "layered" classification.
-                    ampClass = NO_FSCNA_CLASS
-
-            classification_results.AMP_classifications[ind] = (ampClass, ecStat, bfbStat, ecAmpliconCount)
+    remove_features(classification_results, feature_ids, "similarity")
 
 
 def _run_fan_from_edges(seq_edges, sv_edges, concordant_positions=None):
@@ -1926,10 +1889,12 @@ def _run_fan_from_edges(seq_edges, sv_edges, concordant_positions=None):
 
 
 def _get_intervals_from_seq_edges(seq_edges):
+    # Sequence edge ends are the last base of the segment (inclusive). Store end + 1, as the other feature types
+    # do for their segments, so FAN feature intervals and BED files follow the same convention.
     intervals = defaultdict(list)
     for e in seq_edges:
         if e["chrom"]:
-            intervals[e["chrom"]].append((e["start"], e["end"]))
+            intervals[e["chrom"]].append((e["start"], e["end"] + 1))
     return dict(intervals)
 
 
@@ -1963,6 +1928,7 @@ def get_raw_cycle_props(cycleList, cycleCNs, segSeqD, maxCN, rearr_e, tot_over_m
     cycleWeights = []
     rearrCycleInds = set()
     totalCompCyclicCont = 0
+    highCNCompCyclicCont = 0
     totCyclicCont = 0
     AMP_dvaluesDict = {x: 0.0 for x in categories}
     invalidInds = []
@@ -1992,6 +1958,8 @@ def get_raw_cycle_props(cycleList, cycleCNs, segSeqD, maxCN, rearr_e, tot_over_m
                         rearrCycleInds.add(ind)
                         if circCyc:
                             totalCompCyclicCont += get_size(cycle, segSeqD)
+                            if 0 < ConfigVars.compCycHighCN <= cycleCNs[ind]:
+                                highCNCompCyclicCont += get_size(cycle, segSeqD)
 
                     if circCyc:
                         totCyclicCont += get_size(cycle, segSeqD)
@@ -2007,7 +1975,8 @@ def get_raw_cycle_props(cycleList, cycleCNs, segSeqD, maxCN, rearr_e, tot_over_m
 
     # anything stored in AMP_dvaluesDict prior to running classify will get used in classification
     # make sure you're not putting in other properties before here.
-    ampClass = classifyAmpliconProfile(AMP_dvaluesDict, rearr_e, totalCompCyclicCont, totCyclicCont, tot_over_min_cn, has_hybrid)
+    ampClass = classifyAmpliconProfile(AMP_dvaluesDict, rearr_e, totalCompCyclicCont, totCyclicCont, tot_over_min_cn, has_hybrid,
+                                       highCNCompCyclicCont=highCNCompCyclicCont)
 
     return totalCompCyclicCont, totCyclicCont, ampClass, totalWeight, AMP_dvaluesDict, invalidInds, cycleTypes, cycleWeights, rearrCycleInds
 
@@ -2033,19 +2002,29 @@ def warn_if_chrom_names_mismatch(amplicon_input, segSeqD, context):
             logger.warning("Warning! --ref GRCh37 was set, but chromosome naming is not consistent with GRCh37 ('1', '2', etc.)\n")
 
 
+def parameter_overrides_for(cycles_file):
+    # CycleExtractor decompositions are classified with ConfigVars.cycleextractor_overrides
+    if cycles_file_source(cycles_file) == "CycleExtractor":
+        return "CycleExtractor", ConfigVars.cycleextractor_overrides
+    return None, {}
+
+
 def process_amplicon(amplicon_input, context):
-    logger.info("Classification started: {} {}".format(
-        amplicon_input.sample_name, amplicon_input.amplicon_number
+    source, overrides = parameter_overrides_for(amplicon_input.cycles_file)
+    logger.info("Classification started: {} {}{}".format(
+        amplicon_input.sample_name, amplicon_input.amplicon_number,
+        " ({} walks: using cycleextractor_overrides)".format(source) if overrides else ""
     ))
-    segSeqD, cycleList, cycleCNs, lc_filtered_cycle_count = parseCycle(
-        amplicon_input.cycles_file, amplicon_input.graph_file, context.add_chr_tag, context.lcD,
-        context.patch_links
-    )
-    warn_if_chrom_names_mismatch(amplicon_input, segSeqD, context)
-    return run_classification(
-        amplicon_input, segSeqD, cycleList, cycleCNs, lc_filtered_cycle_count,
-        context.lcD, context.gene_lookup, context.ncRNA_lookup
-    )
+    with config_overrides(overrides):
+        segSeqD, cycleList, cycleCNs, lc_filtered_cycle_count = parseCycle(
+            amplicon_input.cycles_file, amplicon_input.graph_file, context.add_chr_tag, context.lcD,
+            context.patch_links
+        )
+        warn_if_chrom_names_mismatch(amplicon_input, segSeqD, context)
+        return run_classification(
+            amplicon_input, segSeqD, cycleList, cycleCNs, lc_filtered_cycle_count,
+            context.lcD, context.gene_lookup, context.ncRNA_lookup
+        )
 
 
 def init_worker_context(context):
@@ -2100,9 +2079,14 @@ def classify_amplicons(amplicon_inputs, classification_context, jobs):
                 executor.submit(process_amplicon_worker, amplicon_input): index
                 for index, amplicon_input in enumerate(amplicon_inputs)
             }
-            for future in as_completed(future_to_index):
-                index = future_to_index[future]
-                record_completed(index, future.result())
+            try:
+                for future in as_completed(future_to_index):
+                    index = future_to_index[future]
+                    record_completed(index, future.result())
+            except BaseException:
+                # don't start the amplicons still queued once one has failed
+                executor.shutdown(wait=True, cancel_futures=True)
+                raise
     else:
         for index, amplicon_input in enumerate(amplicon_inputs):
             record_completed(index, process_amplicon(amplicon_input, classification_context))
@@ -2177,9 +2161,9 @@ def run_classification(amplicon_input, segSeqD, cycleList, cycleCNs, lc_filtered
 
     if bfb_suppressed_as_artifact:
         bfbClass = False
-        if non_fb_rearr_e >= 4 and tot_over_min_cn > ConfigVars.compCycContCut and maxCN > ConfigVars.sig_amp:
+        if non_fb_rearr_e >= 4 and tot_over_min_cn > ConfigVars.fb_artifact_min_amp_len and maxCN > ConfigVars.sig_amp:
             ampClass = "Complex-non-cyclic"
-        elif tot_over_min_cn > ConfigVars.compCycContCut and maxCN > ConfigVars.sig_amp:
+        elif tot_over_min_cn > ConfigVars.fb_artifact_min_amp_len and maxCN > ConfigVars.sig_amp:
             ampClass = "Linear"
         else:
             ampClass = INVALID_CLASS
@@ -2199,14 +2183,7 @@ def run_classification(amplicon_input, segSeqD, cycleList, cycleCNs, lc_filtered
     if bfb_suppressed_as_artifact:
         bfbarchitect_summary = empty_bfbarchitect_summary()
     else:
-        bfb_graphFile = graphFile
-        if patch_links and not args.no_bfbarchitect:
-            tmp_dir = os.path.join(os.path.dirname(args.o), "tmp_patched_graphs")
-            os.makedirs(tmp_dir, exist_ok=True)
-            tmp_gf = os.path.join(tmp_dir, os.path.basename(graphFile))
-            if write_patched_graph(graphFile, patch_links, tmp_gf):
-                bfb_graphFile = tmp_gf
-        bfbarchitect_summary = run_bfbarchitect(bfb_graphFile, fb_edges, "{}_{}".format(sName, ampN))
+        bfbarchitect_summary = run_bfbarchitect_with_patch_links(graphFile, fb_edges, "{}_{}".format(sName, ampN))
 
     native_bfb_cycle_inds = list(bfb_cycle_inds) if bfbClass else []
     bfb_features = build_bfb_features(
@@ -2444,13 +2421,13 @@ if __name__ == "__main__":
                         choices=["hg19", "GRCh37", "hg38", "GRCh38", "GRCh38_viral", "mm10", "GRCm38"], required=True)
 
     parser.add_argument("-o", help="Output filename prefix", required=True)
-    parser.add_argument("--min_flow", type=float, help="Minimum flow to consider among decomposed paths (1.0).",
-                        default=1.0)
+    parser.add_argument("--min_flow", type=float, help="Minimum flow to consider among decomposed paths (1.0). "
+                        "Overrides min_flow in --config when given.")
     parser.add_argument("--min_size", type=float, help="Minimum cycle size (in bp) to consider as valid amplicon "
                         "(5000).")
     parser.add_argument("--decomposition_strictness", help="Value between 0 and 1 reflecting how strictly to filter "
                         "low CN decompositions (default = 0.1). Higher values filter more of the low-weight "
-                        "decompositions.", type=float, default=0.1)
+                        "decompositions. Overrides decomposition_strictness in --config when given.", type=float)
     parser.add_argument("--force", help="Disable No-FSCNA/Invalid class if possible", action='store_true')
     parser.add_argument("--add_chr_tag", help="Add \'chr\' to the beginning of chromosome names in input files.",
                         action='store_true')
@@ -2468,6 +2445,10 @@ if __name__ == "__main__":
     parser.add_argument("--filter_pval",
                         help="P value cutoff to use when --filter_similar is set. Default is 0.05/(n_amps-1)",
                         type=float)
+    parser.add_argument("--no_known_false_filter", help="Do not remove features that match AC's list of known false "
+                        "amplicons (germline CNVs and reference problems seen in many unrelated people). By default "
+                        "matching features are removed from all outputs and each removal is logged.",
+                        action='store_true')
     parser.add_argument("--config", help="Path to custom parameter configuration file. If not specified, "
                         "uses default config in ampclasslib directory.")
     parser.add_argument("--no_results_table", help="Skip creation of the summary results table after classification. "
@@ -2476,6 +2457,9 @@ if __name__ == "__main__":
     parser.add_argument("--no_bfbarchitect", help="Disable BFBArchitect integration. By default, AmpliconClassifier "
                         "uses BFBArchitect when it is installed and available.", action='store_true')
     parser.add_argument("--bfb_threads", help="Number of threads for BFBArchitect ILP solver.", type=int, default=1)
+    parser.add_argument("--bfb_solver", help="ILP solver for BFBArchitect. 'auto' (default) lets BFBArchitect pick "
+                        "Gurobi if a license can be checked out, otherwise MOSEK, otherwise CBC.",
+                        choices=["auto", "gurobi", "mosek", "cbc"], default="auto")
     parser.add_argument("--jobs", help="Number of amplicons to classify in parallel.", type=int, default=1)
     parser.add_argument("-v", "--version", action='version', version=__ampliconclassifier_version__)
     parser.set_defaults(make_results_table=True)
@@ -2521,6 +2505,12 @@ if __name__ == "__main__":
         sys.exit(1)
 
     set_config_vars(config, args)
+    # Values in effect after the config file and the command-line flags, so a run's log records its parameters
+    for line in nondefault_parameter_lines({key: getattr(ConfigVars, key) for key in DEFAULT_CONFIG
+                                            if hasattr(ConfigVars, key)}):
+        logger.info(line)
+    logger.info("Parameter values for CycleExtractor decompositions: {}".format(
+        ", ".join("{}={}".format(k, v) for k, v in sorted(ConfigVars.cycleextractor_overrides.items()))))
 
     if args.jobs < 1:
         logger.error("--jobs must be >= 1")
@@ -2602,8 +2592,9 @@ if __name__ == "__main__":
     patch_links = read_patch_regions(args.ref)
     ncRNAFileLoc = get_ncrna_file_loc(args.ref)
 
-    if 0 <= args.decomposition_strictness <= 1:
-        decomposition_strictness = args.decomposition_strictness
+    # the config file's value unless --decomposition_strictness was given (set_config_vars applied both)
+    if 0 <= ConfigVars.decomposition_strictness <= 1:
+        decomposition_strictness = ConfigVars.decomposition_strictness
     else:
         logger.error("--decomposition_strictness must be a value between 0 and 1")
         sys.exit(1)
@@ -2643,8 +2634,8 @@ if __name__ == "__main__":
             BFBARCHITECT_CENTROMERES = load_bfbarchitect_centromeres(AA_DATA_REPO_BASE, args.ref)
             if BFBARCHITECT_CENTROMERES:
                 args.bfbarchitect = True
-                logger.info("BFBArchitect {} integration enabled.".format(
-                    get_bfbarchitect_version(bfbarchitect)
+                logger.info("BFBArchitect {} integration enabled (solver: {}).".format(
+                    get_bfbarchitect_version(bfbarchitect), args.bfb_solver
                 ))
             else:
                 logger.warning("BFBArchitect is installed but centromeres could not be loaded. Skipping BFBArchitect.")
@@ -2656,6 +2647,10 @@ if __name__ == "__main__":
         addtnl_lcD = buildLCDatabase(args.exclude_bed, filtsize=0)
         for k, t in addtnl_lcD.items():
             lcD[k].update(t)
+
+    if add_chr_tag:
+        # graph chromosomes get a "chr" prefix, but the GRCh37 mask (and a user's --exclude_bed) may use bare names
+        lcD = add_chr_aliases(lcD)
 
     # Handle file list creation
     if not args.input:
@@ -2717,6 +2712,15 @@ if __name__ == "__main__":
             logger.error("  Empty: {}".format(f))
         sys.exit(1)
 
+    # Warn (without changing classification) about CoRAL decompositions that a time limit stopped early.
+    if isinstance(summary_map, str):
+        summary_paths = read_summary_paths(summary_map)
+    else:
+        sname = next(iter(summary_map))
+        found_summary = find_summary_beside_cycles(args.cycles, sname)
+        summary_paths = {sname: found_summary} if found_summary else {}
+    warn_partial_decompositions(amplicon_inputs, summary_paths)
+
     if amplicon_inputs:
         first_amplicon = amplicon_inputs[0]
         last_amplicon = amplicon_inputs[-1]
@@ -2741,7 +2745,11 @@ if __name__ == "__main__":
     else:
         logger.info("Classifying {} amplicons with 1 worker process".format(len(amplicon_inputs)))
 
-    amplicon_records = classify_amplicons(amplicon_inputs, classification_context, jobs)
+    try:
+        amplicon_records = classify_amplicons(amplicon_inputs, classification_context, jobs)
+    except BFBArchitectError as e:
+        logger.error(str(e))
+        sys.exit(1)
 
     logger.info("Classification stage completed")
 
@@ -2757,6 +2765,13 @@ if __name__ == "__main__":
             len(qc_filtered), qc_file))
 
     classification_results = collect_amplicon_records(amplicon_records)
+
+    # known false amplicons are removed before similarity scoring, so they neither appear in the similarity
+    # scores nor trigger --filter_similar removals
+    if args.no_known_false_filter:
+        logger.info("Known false amplicon filter disabled (--no_known_false_filter)")
+    else:
+        run_known_false_filter(args, classification_results)
 
     feature_similarity_threads = jobs * max(1, args.bfb_threads) if args.bfbarchitect else jobs
     logger.info("Computing feature similarity scores...")
@@ -2799,10 +2814,6 @@ if __name__ == "__main__":
             logger.warning("Could not import make_results_table.py. Skipping results table creation.")
         except Exception as e:
             logger.warning("Failed to create results table: {}".format(str(e)))
-
-    tmp_patched_dir = os.path.join(os.path.dirname(args.o), "tmp_patched_graphs")
-    if os.path.isdir(tmp_patched_dir):
-        shutil.rmtree(tmp_patched_dir)
 
     logger.info("")
     logger.info("Complete")

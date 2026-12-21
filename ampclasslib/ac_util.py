@@ -1,4 +1,5 @@
 from collections import defaultdict
+import contextlib
 import logging
 
 logger = logging.getLogger(__name__)
@@ -14,11 +15,25 @@ lookup = str.maketrans("ACGTRYKM", "TGCAYRMK")
 class ConfigVars:
         tot_min_del = 5000
         minCycleSize = 5000
-        compCycContCut = 50000
+        compCycContCut = 500000
+        # complex circular cycles with CN >= compCycHighCN also make an amplicon Cyclic when their total length
+        # exceeds compCycHighCNContCut (0 turns this off)
+        compCycHighCN = 2.5
+        compCycHighCNContCut = 50000
         anyCycContcut = 10000
         ampLenOverMinCN = 5000
         cycCut = 0.12
         compCut = 0.3
+        # rearrangement-count CNC rule in classifyAmpliconProfile(): an amplicon that would be Linear is
+        # Complex-non-cyclic if it has >= rearr_cnc_min_edges rearrangement edges and >= rearr_cnc_min_amp_len bp
+        # amplified over min_amp_cn. With rearr_cnc_require_invalid_mass the rule only applies to profiles with
+        # No amp/Invalid mass (and Linear/Invalid > 0.25), as it always has for AA decompositions.
+        rearr_cnc_min_edges = 5
+        rearr_cnc_require_invalid_mass = True
+        rearr_cnc_min_amp_len = 0
+        # count Complex-non-cyclic mass with Linear against No amp/Invalid mass when deciding whether a profile
+        # with No amp/Invalid mass is a focal amplification
+        nofscna_count_cnc = True
         min_amp_cn = 4.5
         sig_amp = 7
         high_amp = 12
@@ -29,7 +44,19 @@ class ConfigVars:
         lc_cycle_max_breakend_fraction = 0.10
         # bfb-related items
         min_fb_read_prop = 0.25
-        fb_break_weight_prop = 0.3
+        fb_break_weight_prop = 0.25
+        # multiplier on the CN of open paths > 100 kbp without SV steps (linear_weight), which dilutes
+        # fb_break_weight_prop; 0 leaves them out
+        bfb_linear_walk_weight = 1.0
+        # native BFB walk gate (cycles_file_bfb_props): foldback CN weight > min_fb_break_weight, at least
+        # min_bfb_walks BFB walks and at least min_bfb_foldbacks foldback steps in those walks
+        min_fb_break_weight = 1.5
+        min_bfb_walks = 2
+        min_bfb_foldbacks = 2
+        # without any BFB walk, use foldback walks that have an interchromosomal step
+        bfb_allow_interchrom_walks = False
+        # treat the two junctions of a simple (copy-neutral) inversion as distal SVs instead of foldbacks
+        bfb_skip_simple_inversions = True
         # Max distance (bp) between the two ends of a same-chromosome, same-orientation SV for it to count
         # as a foldback; a BFB foldback folds back on itself near the breakage point. Also reused in
         # classifyBFB as the minimum amplified size (tot_over_min_cn) for a native BFB call.
@@ -38,6 +65,8 @@ class ConfigVars:
         fb_dist_cut = 50000
         min_flow = 1.0
         max_foldback_edges_qc = 100
+        # bp over min_amp_cn needed to keep a Linear/CNC call when the foldbacks are judged artifactual
+        fb_artifact_min_amp_len = 50000
         # Foldback density limit for the dense_foldback_artifact QC: more than 2 foldbacks at more than
         # one per min_bp_per_foldback bp of amplicon sequence is taken as artifactual inversions (e.g.
         # library/alignment artifacts), not BFB, and suppresses BFB/ecDNA calls and BFBArchitect.
@@ -49,6 +78,8 @@ class ConfigVars:
         bfbarchitect_max_score = 2.8
         bfbarchitect_cycle_overlap_threshold = 0.95
         bfbarchitect_min_lp_bound = 25
+        bfbarchitect_max_time = 7200
+        bfbarchitect_deletion = True
         bfbarchitect_max_region_segments = 50
         bfbarchitect_whole_graph_max_sequence_edges = 150
         bfbarchitect_whole_graph_max_discordant_edges = 50
@@ -66,6 +97,42 @@ class ConfigVars:
         tid_max_foldback_span = 1000000
         tid_close_endpoint_dist = 25000
         tid_max_inner_cn = 12
+
+        # known false amplicon filter (ampclasslib/known_false_filter.py)
+        known_false_min_score = 0.855
+        known_false_min_jaccard = 0.90
+        known_false_max_ignored_sv_size = 1000
+        known_false_min_copy_share = 0.65
+        known_false_private_sv_max_cn = 4.5
+
+        # values used instead of the above for amplicons whose cycles file comes from CycleExtractor
+        cycleextractor_overrides = {"rearr_cnc_require_invalid_mass": False, "rearr_cnc_min_amp_len": 5000,
+                                    "min_bfb_walks": 1, "bfb_linear_walk_weight": 0.0,
+                                    "bfb_allow_interchrom_walks": True, "bfb_skip_simple_inversions": True,
+                                    "compCycContCut": 500000, "compCycHighCN": 0,
+                                    "fb_break_weight_prop": 0.3, "nofscna_count_cnc": False}
+
+
+@contextlib.contextmanager
+def config_overrides(overrides):
+    """Temporarily set ConfigVars attributes (e.g. cycleextractor_overrides for one amplicon)."""
+    old = {k: getattr(ConfigVars, k) for k in overrides}
+    for k, v in overrides.items():
+        setattr(ConfigVars, k, v)
+    try:
+        yield
+    finally:
+        for k, v in old.items():
+            setattr(ConfigVars, k, v)
+
+
+def cycles_file_source(cyclef):
+    """'CycleExtractor' if the cycles file carries CycleExtractor's '#CycleExtractor <version>' header, else None."""
+    with open(cyclef) as infile:
+        for line in infile:
+            if line.startswith("#CycleExtractor"):
+                return "CycleExtractor"
+    return None
 
 
 class breakpoint(object):
@@ -393,33 +460,6 @@ def min_max_cycle_posns(cycle, segSeqD):
     return minSeg, maxSeg, (ca, pal), (cb, pbr)
 
 
-# determine if a cyclic path front and back are connected by everted edge
-# return true if connected, false if not connected or not a cyclic path
-def amp_encompassed(cycle, segSeqD, graphf, add_chr_tag):
-    if not isCircular(cycle):
-        return False
-
-    minSeg, maxSeg, (ca, pal), (cb, pbr) = min_max_cycle_posns(cycle, segSeqD)
-    # is there an everted edge joining them?
-    with open(graphf) as infile:
-        for line in infile:
-            fields = line.rsplit()
-            if line.startswith("discordant"):
-                s1, s2 = fields[1].rsplit("->")
-                c1, p1, d1 = s1.rsplit(":")[0],  int(s1.rsplit(":")[1][:-1]), s1.rsplit(":")[1][-1]
-                c2, p2, d2 = s2.rsplit(":")[0], int(s2.rsplit(":")[1][:-1]), s2.rsplit(":")[1][-1]
-                if add_chr_tag and not c1.startswith('chr'):
-                    c1 = "chr" + c1
-                    c2 = "chr" + c2
-
-                # first must be +, second must be -
-                if d1 == "+" and d2 == "-" and ca == c2 and cb == c1:
-                    if pbr - 1 < p1 < pbr + 1 and pal - 1 < p2 < pal + 1:
-                        return True
-
-    return False
-
-
 # Input and data prep
 def bpgEdgeToCycles(bp, posCycleLookup):
     lCycles = set([x.data for x in posCycleLookup[bp.lchrom][bp.lpos]])
@@ -452,6 +492,23 @@ def rotate_cycle_to_largest_jump(cycle, segSeqD):
     # Rotate so that cycle[best_index] becomes the first element
     rotated_cycle = cycle[best_index:] + cycle[:best_index]
     return rotated_cycle
+
+
+# True if a walk steps from one segment into the next without leaving the reference (exit and entry positions are
+# neighbors on one chromosome). AA merges such segments in its cycles files, but CoRAL/CycleExtractor split segments
+# at every graph breakpoint, so their walks contain these steps.
+def is_reference_step(chr_exit, pos_exit, chr_entry, pos_entry):
+    return chr_exit == chr_entry and abs(pos_exit - pos_entry) <= 1
+
+
+# True if the junction a gap repair would add (exit of the path's last segment -> entry of its first) lies on xt's
+# chromosome within [xt - slack, yt + slack]. The repair is meant to restore a missing interior junction of an
+# amplicon enclosed by an everted edge, so a closing junction outside the amplified span is not that.
+def closes_inside_span(repCyc, segSeqD, xt, yt, slack=1000):
+    first, last = repCyc[1], repCyc[-2]
+    chrf, posf = segSeqD[abs(first)][0], segSeqD[abs(first)][1 if first > 0 else 2]
+    chrl, posl = segSeqD[abs(last)][0], segSeqD[abs(last)][2 if last > 0 else 1]
+    return all(c == xt[0] and xt[1] - slack <= p <= yt[1] + slack for c, p in ((chrf, posf), (chrl, posl)))
 
 
 # address formatting issues and known link misses
@@ -487,12 +544,17 @@ def repair_cycle(cycle, segSeqD, patch_links, xt, yt, ee_spans):
                     return repCyc
 
         # now check if amplicon entirely enclosed in everted edge with high CN (suggests missing interior edge).
-        if ee_spans:
+        # The step tested must be a jump: a step between reference-adjacent segments is not a traversal of the
+        # everted edge (AA would have merged the two segments, so this keeps the test's behavior on AA input).
+        # The junction the repair adds must also fall inside the amplified span.
+        if ee_spans and closes_inside_span(repCyc, segSeqD, xt, yt):
             for i, j in zip(repCyc[1:-2], repCyc[2:-1]):
                 # check if same direction
                 if i < 0 and j < 0:
                     chri, posi = segSeqD[abs(i)][0], segSeqD[abs(i)][1]
                     chrj, posj = segSeqD[abs(j)][0], segSeqD[abs(j)][2]
+                    if is_reference_step(chri, posi, chrj, posj):
+                        continue
                     if xt[0] == chri and abs(posi - xt[1]) < 1000 and yt[0] == chrj and abs(posj - yt[1]):
                         repCyc = repCyc[1:-1]
                         logger.info("bridged a gap in cycle: " + str(repCyc))
@@ -501,6 +563,8 @@ def repair_cycle(cycle, segSeqD, patch_links, xt, yt, ee_spans):
                 elif i > 0 and j > 0:
                     chri, posi = segSeqD[abs(i)][0], segSeqD[abs(i)][2]
                     chrj, posj = segSeqD[abs(j)][0], segSeqD[abs(j)][1]
+                    if is_reference_step(chri, posi, chrj, posj):
+                        continue
                     if xt[0] == chrj and abs(posj - xt[1]) < 1000 and yt[0] == chri and abs(posi - yt[1]):
                         repCyc = repCyc[1:-1]
                         logger.info("bridged a gap in cycle: " + str(repCyc))
@@ -634,6 +698,19 @@ def buildLCDatabase(mappabilityFile, filtsize=7500):
                     lcD[chrom].addi(s, e)
 
     return lcD
+
+
+def add_chr_aliases(regionD):
+    """
+    For --add_chr_tag: store every chromosome's regions under both its bare and its "chr" name, so lookups by
+    tagged graph names and by the reference's own names (bare for GRCh37, "chr" for hg19) find the same regions.
+    """
+    merged = defaultdict(IntervalTree)
+    for chrom, tree in regionD.items():
+        bare = chrom[3:] if chrom.startswith("chr") else chrom
+        for name in (bare, "chr" + bare):
+            merged[name].update(tree)
+    return merged
 
 
 def build_CG5_database(cg5_file):

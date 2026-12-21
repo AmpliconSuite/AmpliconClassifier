@@ -3,6 +3,7 @@ import os
 import unittest
 from collections import defaultdict
 from types import SimpleNamespace
+from unittest.mock import patch
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 
 import _pathfix  # noqa: F401
@@ -11,6 +12,7 @@ from ampclasslib.classification_records import Feature
 from amplicon_classifier import (
     BFBARCHITECT_SOURCE,
     AC_SOURCE,
+    bfb_intervals_from_cycles,
     bfbarchitect_whole_graph_preflight,
     cycle_indices_overlapping_bfb_intervals,
     is_foldback_qc_artifact,
@@ -76,6 +78,35 @@ class BFBFeatureTests(unittest.TestCase):
         snapped = snap_bfbarchitect_intervals([("chr1", 112, 339)], seq_edges, add_chr_tag=False)
 
         self.assertEqual(snapped, [("chr1", 100, 350)])
+
+    def test_snapped_bfbarchitect_interval_is_half_open(self):
+        seq_edges = [{"chrom": "chr1", "start": s, "end": s + 999} for s in (1000, 2000, 3000)]
+        for region, expected in (
+            ((1000, 2999), (1000, 3000)),  # ends on a segment end
+            ((1000, 3000), (1000, 3000)),  # ends on a segment start: that segment is not included
+            ((1999, 3999), (2000, 4000)),  # starts on a segment end: that segment is not included
+        ):
+            with self.subTest(region=region):
+                snapped = snap_bfbarchitect_intervals([("chr1", *region)], seq_edges, add_chr_tag=False)
+                self.assertEqual(snapped, [("chr1", *expected)])
+
+    def test_bfb_intervals_are_half_open_around_trimmed_low_cn(self):
+        # graph segments 1000-1999 (CN 10), 2000-2999 (CN 2), 3000-3999 (CN 10), both ends included
+        seq_edges = [{"chrom": "chr1", "start": s, "end": s + 999} for s in (1000, 2000, 3000)]
+        graph_cns = defaultdict(IntervalTree)
+        for edge, cn in zip(seq_edges, (10, 2, 10)):
+            graph_cns["chr1"].addi(edge["start"], edge["end"] + 1, cn)
+        expected = {"chr1": [(1000, 2000), (3000, 4000)]}
+
+        one_segment = bfb_intervals_from_cycles([[1]], {1: ("chr1", 1000, 3999)}, {0}, [], graph_cns, "GRCh38")
+        per_graph_segment = bfb_intervals_from_cycles(
+            [[1, 2, 3]], {i: ("chr1", e["start"], e["end"]) for i, e in enumerate(seq_edges, 1)}, {0}, [], graph_cns, "GRCh38")
+        region = snap_bfbarchitect_intervals([("chr1", 1000, 3999)], seq_edges, add_chr_tag=False)
+        from_bfbarchitect = restrict_to_amplified_graph_segments(interval_dict_from_intervals(region), graph_cns)
+
+        self.assertEqual(one_segment, expected)
+        self.assertEqual(per_graph_segment, expected)
+        self.assertEqual(from_bfbarchitect, expected)
 
     def test_cycle_indices_use_high_overlap_threshold(self):
         segSeqD = {
@@ -409,6 +440,52 @@ class BFBFeatureTests(unittest.TestCase):
         self.assertEqual(calls, [True])
         self.assertIn("min_lp_bound", logs.output[0])
 
+    def test_run_bfbarchitect_reconstruct_passes_solver_and_deletion(self):
+        calls = []
+
+        def fake_reconstruct(_graphf, **kwargs):
+            calls.append(kwargs)
+            return []
+
+        had_args = hasattr(ac, "args")
+        old_args = getattr(ac, "args", None)
+        old_reconstruct = ac.BFBARCHITECT_RECONSTRUCT
+        old_centromeres = ac.BFBARCHITECT_CENTROMERES
+        old_deletion = ac.ConfigVars.bfbarchitect_deletion
+        try:
+            ac.BFBARCHITECT_RECONSTRUCT = fake_reconstruct
+            ac.BFBARCHITECT_CENTROMERES = {"chr1": 100000000}
+            for solver, deletion, expected_solver in (("auto", True, None), ("mosek", False, "mosek")):
+                ac.args = SimpleNamespace(bfb_threads=1, bfb_solver=solver)
+                ac.ConfigVars.bfbarchitect_deletion = deletion
+                ac.run_bfbarchitect_reconstruct("graph.txt", whole_graph=False)
+                self.assertEqual(calls[-1]["solver"], expected_solver)
+                self.assertIs(calls[-1]["deletion"], deletion)
+        finally:
+            if had_args:
+                ac.args = old_args
+            else:
+                del ac.args
+            ac.BFBARCHITECT_RECONSTRUCT = old_reconstruct
+            ac.BFBARCHITECT_CENTROMERES = old_centromeres
+            ac.ConfigVars.bfbarchitect_deletion = old_deletion
+
+    def test_run_bfbarchitect_reconstruct_passes_the_time_limit(self):
+        calls = []
+
+        def fake_reconstruct(_graphf, **kwargs):
+            calls.append(kwargs)
+            return []
+
+        self.assertEqual(ac.ConfigVars.bfbarchitect_max_time, 7200)
+        with patch.object(ac, "args", SimpleNamespace(bfb_threads=1), create=True), \
+                patch.object(ac, "BFBARCHITECT_RECONSTRUCT", fake_reconstruct), \
+                patch.object(ac, "BFBARCHITECT_CENTROMERES", {"chr1": 100000000}):
+            for limit, expected in ((7200, 7200), (0, None)):
+                with patch.object(ac.ConfigVars, "bfbarchitect_max_time", limit):
+                    ac.run_bfbarchitect_reconstruct("graph.txt", whole_graph=False)
+                self.assertEqual(calls[-1]["max_time"], expected)
+
     def test_bfbarchitect_region_is_restricted_to_amplified_graph_segments(self):
         graph_cns = defaultdict(IntervalTree)
         graph_cns["chr1"].addi(100, 200, 6.0)
@@ -444,6 +521,74 @@ class BFBFeatureTests(unittest.TestCase):
         features = self._build_native_bfb([6000])
 
         self.assertEqual([f.feature_id for f in features], ["BFB_1"])
+
+
+class BFBArchitectFailureTests(unittest.TestCase):
+    def test_bfbarchitect_error_stops_the_run(self):
+        def fake_reconstruct(*_args, **_kwargs):
+            raise RuntimeError("solver licence expired")
+
+        with self.assertRaises(ac.BFBArchitectError) as caught:
+            BFBFeatureTests._run_with_fake_bfbarchitect(self, fake_reconstruct)
+
+        message = str(caught.exception)
+        self.assertIn("test_amplicon", message)
+        self.assertIn("solver licence expired", message)
+        self.assertIn("--no_bfbarchitect", message)
+        self.assertIsInstance(caught.exception.__cause__, RuntimeError)
+
+
+class PatchedGraphTempDirTests(unittest.TestCase):
+    def _with_module_state(self, out_dir, fake_run, fake_write):
+        names = ("args", "patch_links", "run_bfbarchitect", "write_patched_graph")
+        saved = {name: getattr(ac, name) for name in names if hasattr(ac, name)}
+        try:
+            ac.args = SimpleNamespace(no_bfbarchitect=False, o=os.path.join(out_dir, "sample"))
+            ac.patch_links = {"chr1": ["patch"]}
+            ac.run_bfbarchitect = fake_run
+            ac.write_patched_graph = fake_write
+            return ac.run_bfbarchitect_with_patch_links("/in/sample_amplicon1_graph.txt", 2, "sample_amplicon1")
+        finally:
+            for name in names:
+                if name in saved:
+                    setattr(ac, name, saved[name])
+                elif hasattr(ac, name):
+                    delattr(ac, name)
+
+    def test_runs_beside_the_same_output_do_not_share_patched_graphs(self):
+        seen = []
+
+        def fake_write(_graphf, _patch_links, out_path):
+            with open(out_path, "w") as handle:
+                handle.write("patched for {}\n".format(len(seen)))
+            return True
+
+        def fake_run(graphf, _fb_edges, _prefix):
+            seen.append(graphf)
+            if len(seen) == 1:
+                # a second run with the same graph name finishes while this one is still using its graph
+                fake_run.inner = self._with_module_state(out_dir, fake_run, fake_write)
+            with open(graphf) as handle:
+                return handle.read()
+
+        with TemporaryDirectory() as out_dir:
+            outer = self._with_module_state(out_dir, fake_run, fake_write)
+            leftovers = os.listdir(out_dir)
+
+        self.assertNotEqual(seen[0], seen[1])
+        self.assertEqual(os.path.basename(seen[0]), "sample_amplicon1_graph.txt")
+        self.assertEqual(outer, "patched for 0\n")
+        self.assertEqual(fake_run.inner, "patched for 1\n")
+        self.assertEqual(leftovers, [])
+
+    def test_unpatched_graph_is_used_when_patching_writes_nothing(self):
+        seen = []
+        with TemporaryDirectory() as out_dir:
+            self._with_module_state(out_dir, lambda graphf, *_: seen.append(graphf), lambda *_: False)
+            leftovers = os.listdir(out_dir)
+
+        self.assertEqual(seen, ["/in/sample_amplicon1_graph.txt"])
+        self.assertEqual(leftovers, [])
 
 
 class BFBArchitectImportWarningTests(unittest.TestCase):
